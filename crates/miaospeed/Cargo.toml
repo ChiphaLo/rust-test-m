@@ -1,0 +1,12 @@
+[package]
+name = "miaospeed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "miaospeed"
+path = "src/main.rs"
+
+[dependencies]
+proxy-core.workspace = true
