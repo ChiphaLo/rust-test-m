@@ -9,3 +9,4 @@ proxy-core.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 async-trait.workspace = true
+base64.workspace = true
