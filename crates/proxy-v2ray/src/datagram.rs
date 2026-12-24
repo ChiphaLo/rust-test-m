@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 use proxy_core::{Address, BoxStream, Datagram};
 
 /// sing-vmess `ErrUDPRemoteAddrMismatch`
+#[allow(dead_code)]
 pub fn mismatch() -> io::Error {
     io::Error::other("udp packet dropped due to mismatched remote address")
 }
@@ -168,6 +169,7 @@ impl StreamDatagram {
         }
     }
 
+    #[allow(dead_code)]
     fn single_target_ok(&self, dst: &Address) -> bool {
         dst == &self.target || dst == &self.requested || dst.to_string() == self.target.to_string()
     }
@@ -185,9 +187,9 @@ impl Datagram for StreamDatagram {
         w.buf.clear();
         match &self.framing {
             Framing::VmessChunk => {
-                if !self.single_target_ok(dst) {
-                    return Err(mismatch());
-                }
+                // sing-vmess clientPacketConn.WriteTo ignores addr: every
+                // datagram goes to the destination fixed in the request header
+                let _ = dst;
                 w.w.write_all(buf).await?;
                 w.w.flush().await?;
                 return Ok(buf.len());

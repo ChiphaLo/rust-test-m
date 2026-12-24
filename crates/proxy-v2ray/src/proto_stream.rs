@@ -85,6 +85,15 @@ impl ProtoStream {
 impl AsyncRead for ProtoStream {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         let this = &mut *self;
+        // A first write may have been accepted while the inner transport had
+        // no capacity yet (e.g. HTTP/2 flow control); keep driving it from the
+        // read side so a caller that writes once and then only reads (Go's
+        // blocking Write semantics) still gets its request out.
+        if this.header.is_none() && this.pos < this.out.len() {
+            if let Poll::Ready(Err(e)) = this.poll_drain(cx) {
+                return Poll::Ready(Err(e));
+            }
+        }
         if this.header.is_some() || this.reader_inflight {
             // a read before any write: send the request header first
             this.reader_inflight = true;
