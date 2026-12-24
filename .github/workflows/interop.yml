@@ -1,0 +1,86 @@
+name: interop
+# The #[ignore]d interop tests run the Rust outbounds against real servers:
+# the AirportR mihomo fork that upstream miaospeed embeds, plus the reference
+# servers under crates/*/tests/. Weekly, on demand, and for pull requests that
+# carry the "interop" label.
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+env:
+  MIHOMO_REF: v1.19.33-x365-miu.2
+
+jobs:
+  interop:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'interop')
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      # This repository uses SHA-256 object names, which actions/checkout cannot
+      # fetch. Check out exactly the commit that triggered the run; a pull
+      # request's head (from a fork too) is fetched through refs/pull/N/head.
+      - name: checkout
+        env:
+          TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git() { command git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" "$@"; }
+          git clone --no-checkout "https://github.com/${{ github.repository }}.git" .
+          if [ -n "$PR" ]; then git fetch origin "+refs/pull/$PR/head:refs/remotes/pull/head"; fi
+          git checkout --detach "$SHA"
+          git log -1 --format='%H %s'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          check-latest: true
+          cache: false
+      - name: build reference servers
+        run: |
+          sudo mkdir -p /home/claude/bin /home/claude/airportr
+          sudo chown -R "$USER" /home/claude
+          git clone --depth 1 --branch "$MIHOMO_REF" https://github.com/AirportR/mihomo /home/claude/airportr/mihomo
+          (cd /home/claude/airportr/mihomo && go build -trimpath -tags with_gvisor -o /home/claude/bin/mihomo .)
+          bash crates/proxy-newproto/tests/gostserver/build.sh
+          bash crates/proxy-newproto/tests/miuserver/build.sh
+          bash crates/proxy-newproto/tests/miurealityserver/build.sh
+          bash crates/proxy-ss/tests/ss2022eih/build.sh
+          (cd crates/proxy-tunnel/tests/wgserver && go build -trimpath -o /home/claude/bin/wgserver .)
+          (cd crates/proxy-tunnel/tests/lossyrelay && go build -trimpath -o /home/claude/bin/lossyrelay .)
+          /home/claude/bin/mihomo -v
+      - name: interop tests
+        run: |
+          set -o pipefail
+          run() { cargo test --release -p "$1" --test "$2" -- --include-ignored --test-threads=2; }
+          run proxy-newproto interop_anytls
+          run proxy-newproto interop_gost
+          run proxy-newproto interop_mieru
+          run proxy-newproto interop_miu
+          run proxy-newproto interop_sudoku
+          run proxy-quic interop_hysteria2
+          run proxy-quic interop_tuic
+          run proxy-quicx interop_shadowquic
+          run proxy-quicx interop_trusttunnel
+          run proxy-ss interop_kcptun
+          run proxy-ss interop_snell
+          run proxy-ss interop_ss
+          run proxy-ss interop_xtls
+          run proxy-ssr ssr_interop
+          run proxy-tunnel interop_wireguard
+          run proxy-v2ray interop_kcp
+          run proxy-v2ray interop_vless_enc
+          run proxy-v2ray interop_vless_trojan
+          run proxy-v2ray interop_vmess
+          run proxy-v2ray interop_xhttp
+          run proxy-v2ray interop_xtls
+          run proxy-xtls interop_modes
+          run proxy-xtls interop_vless

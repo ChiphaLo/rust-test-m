@@ -12,15 +12,20 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      # This repository uses SHA-256 object names, which actions/checkout cannot fetch.
+      # This repository uses SHA-256 object names, which actions/checkout cannot
+      # fetch. Check out exactly the commit that triggered the run; a pull
+      # request's head (from a fork too) is fetched through refs/pull/N/head.
       - name: checkout
         env:
           TOKEN: ${{ github.token }}
-          REF: ${{ github.head_ref || github.ref_name }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
           auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
-            clone --depth=1 --branch "$REF" "https://github.com/${{ github.repository }}.git" .
+          git() { command git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" "$@"; }
+          git clone --no-checkout "https://github.com/${{ github.repository }}.git" .
+          if [ -n "$PR" ]; then git fetch origin "+refs/pull/$PR/head:refs/remotes/pull/head"; fi
+          git checkout --detach "$SHA"
           git log -1 --format='%H %s'
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -39,15 +44,20 @@ jobs:
           - arch: arm64
             target: aarch64-unknown-linux-musl
     steps:
-      # This repository uses SHA-256 object names, which actions/checkout cannot fetch.
+      # This repository uses SHA-256 object names, which actions/checkout cannot
+      # fetch. Check out exactly the commit that triggered the run; a pull
+      # request's head (from a fork too) is fetched through refs/pull/N/head.
       - name: checkout
         env:
           TOKEN: ${{ github.token }}
-          REF: ${{ github.head_ref || github.ref_name }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
           auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
-            clone --depth=1 --branch "$REF" "https://github.com/${{ github.repository }}.git" .
+          git() { command git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" "$@"; }
+          git clone --no-checkout "https://github.com/${{ github.repository }}.git" .
+          if [ -n "$PR" ]; then git fetch origin "+refs/pull/$PR/head:refs/remotes/pull/head"; fi
+          git checkout --detach "$SHA"
           git log -1 --format='%H %s'
       - uses: dtolnay/rust-toolchain@stable
         with:
