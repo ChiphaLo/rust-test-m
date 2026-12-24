@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use proxy_core::dialer::{udp_for_server, DialOpts};
-use quinn::congestion::{BbrConfig, Controller, ControllerFactory, CubicConfig, NewRenoConfig};
+use quinn::congestion::{Controller, ControllerFactory, CubicConfig, NewRenoConfig};
 use quinn::{ClientConfig, Connection, Endpoint, EndpointConfig, TransportConfig};
 use quinn_proto::RttEstimator;
 
@@ -21,14 +21,15 @@ pub fn quic_err(e: impl std::fmt::Display) -> io::Error {
 
 /// mihomo `SetCongestionController` names. Unknown names keep the default
 /// (quic-go's default is CUBIC; so is quinn's).
-pub fn cc_factory(name: &str, cwnd: i64) -> Option<Arc<dyn ControllerFactory + Send + Sync>> {
+pub fn cc_factory(name: &str, cwnd: i64, bbr_profile: &str) -> Option<Arc<dyn ControllerFactory + Send + Sync>> {
     let cwnd = if cwnd == 0 { 32 } else { cwnd.max(1) } as u64;
     match name {
         "cubic" => Some(Arc::new(CubicConfig::default())),
         "new_reno" => Some(Arc::new(NewRenoConfig::default())),
         "bbr_meta_v1" | "bbr_meta_v2" | "bbr" => {
-            let mut c = BbrConfig::default();
+            let mut c = proxy_quic::bbr::BbrConfig::default();
             c.initial_window(cwnd * 1252);
+            c.profile(proxy_quic::bbr::Profile::named(if name == "bbr_meta_v1" { "" } else { bbr_profile }));
             Some(Arc::new(c))
         }
         _ => None,
@@ -130,7 +131,7 @@ impl Controller for Brutal {
 #[derive(Clone, Copy, Debug)]
 pub enum CcSwitch {
     Brutal(u64),
-    Bbr(i64),
+    Bbr(i64, proxy_quic::bbr::Profile),
 }
 
 #[derive(Default)]
@@ -172,10 +173,12 @@ impl Switchable {
             if let Some(r) = self.slot.req.lock().take() {
                 self.inner = match r {
                     CcSwitch::Brutal(bps) => Box::new(Brutal::new(bps, self.mtu)),
-                    CcSwitch::Bbr(cwnd) => match cc_factory("bbr", cwnd) {
-                        Some(f) => f.build(now, self.mtu),
-                        None => return,
-                    },
+                    CcSwitch::Bbr(cwnd, profile) => {
+                        let mut c = proxy_quic::bbr::BbrConfig::default();
+                        c.initial_window((if cwnd == 0 { 32 } else { cwnd.max(1) }) as u64 * 1252);
+                        c.profile(profile);
+                        Arc::new(c).build(now, self.mtu)
+                    }
                 };
             }
         }

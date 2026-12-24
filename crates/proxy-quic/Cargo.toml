@@ -6,6 +6,7 @@ license.workspace = true
 description = "QUIC based outbounds: hysteria2, tuic (v4/v5), hysteria (v1)"
 
 [dependencies]
+rand.workspace = true
 proxy-core.workspace = true
 tokio.workspace = true
 bytes.workspace = true

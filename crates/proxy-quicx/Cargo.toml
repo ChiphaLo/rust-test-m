@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 proxy-core.workspace = true
+proxy-quic = { path = "../proxy-quic" }
 tokio.workspace = true
 bytes.workspace = true
 async-trait.workspace = true

@@ -303,15 +303,17 @@ where
 }
 
 /// mihomo `common.SetCongestionController` names: cubic, new_reno,
-/// bbr / bbr_meta_v1 / bbr_meta_v2 (initial cwnd in packets); anything else
-/// keeps quic-go's default (Cubic).
-pub fn named_controller(name: &str, cwnd_packets: u64, now: Instant, mtu: u16) -> Box<dyn Controller> {
-    use quinn::congestion::{BbrConfig, NewRenoConfig};
+/// bbr / bbr_meta_v1 / bbr_meta_v2 (initial cwnd in packets, `bbr-profile`
+/// for the congestion_v2 BBR); anything else keeps quic-go's default (Cubic).
+pub fn named_controller(name: &str, cwnd_packets: u64, bbr_profile: &str, now: Instant, mtu: u16) -> Box<dyn Controller> {
+    use quinn::congestion::NewRenoConfig;
     match name {
         "new_reno" => Arc::new(NewRenoConfig::default()).build(now, mtu),
         "bbr" | "bbr_meta_v1" | "bbr_meta_v2" => {
-            let mut c = BbrConfig::default();
+            let mut c = crate::bbr::BbrConfig::default();
             c.initial_window(cwnd_packets.max(1) * INIT_MAX_DATAGRAM);
+            // bbr_meta_v1 is congestion (v1), which has no profiles
+            c.profile(crate::bbr::Profile::named(if name == "bbr_meta_v1" { "" } else { bbr_profile }));
             Arc::new(c).build(now, mtu)
         }
         _ => {

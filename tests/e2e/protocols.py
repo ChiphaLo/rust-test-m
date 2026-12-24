@@ -152,7 +152,10 @@ def nodes():
         ("tuic-v5", f"name: tuic-v5\ntype: tuic\n{s}port: {P['tuic']}\nuuid: {UUID}\npassword: {PW}\n{sk}sni: example.com\nalpn: [h3]\nudp-relay-mode: native\n"),
         ("anytls", f"name: anytls\ntype: anytls\n{s}port: {P['anytls']}\npassword: {PW}\nudp: true\n{sk}sni: example.com\n"),
         ("snell-v3", f"name: snell-v3\ntype: snell\n{s}port: {P['snell']}\npsk: {PW}\nversion: 3\nudp: true\n"),
-    ] + mux_nodes()
+    ] + mux_nodes() + [
+        ("hy2-bbr-aggressive", f"name: hy2-bbr-aggressive\ntype: hysteria2\n{s}port: {P['hy2']}\npassword: {PW}\n{sk}sni: example.com\nbbr-profile: aggressive\n"),
+        ("tuic-bbr-conservative", f"name: tuic-bbr-conservative\ntype: tuic\n{s}port: {P['tuic']}\nuuid: {UUID}\npassword: {PW}\n{sk}sni: example.com\nalpn: [h3]\ncongestion-controller: bbr\nbbr-profile: conservative\n"),
+    ]
 
 
 def mux_nodes():

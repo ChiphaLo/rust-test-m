@@ -55,6 +55,7 @@ struct Config {
     obfs: ObfsCfg,
     udp_mtu: usize,
     cwnd: u64,
+    bbr_profile: String,
     handshake_timeout: Duration,
     realm: Option<Arc<crate::realm::RealmCfg>>,
 }
@@ -186,6 +187,7 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         obfs,
         udp_mtu: udp_mtu.max(16) as usize,
         cwnd: o.int_or("cwnd", 0)?.max(0) as u64,
+        bbr_profile: o.string("bbr-profile")?,
         handshake_timeout: Duration::from_secs(ht.max(0) as u64),
         realm: realm_cfg,
     };
@@ -324,7 +326,7 @@ async fn connect(cfg: Arc<Config>) -> io::Result<Arc<Hy2Conn>> {
         switch.set(Box::new(Brutal::new(actual_tx, BrutalKind::Hy2)));
     } else {
         let cwnd = if cfg.cwnd == 0 { 32 } else { cfg.cwnd };
-        switch.set(crate::cc::named_controller("bbr", cwnd, Instant::now(), 1200));
+        switch.set(crate::cc::named_controller("bbr", cwnd, &cfg.bbr_profile, Instant::now(), 1200));
     }
 
     let hc = Arc::new(Hy2Conn {

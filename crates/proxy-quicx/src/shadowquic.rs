@@ -102,6 +102,7 @@ struct Cfg {
     udp_over_stream: bool,
     cc: String,
     cwnd: i64,
+    bbr_profile: String,
     send_bps: u64,
     recv_bps: u64,
 }
@@ -167,10 +168,10 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         udp_over_stream: o.flag("udp-over-stream")?,
         cc,
         cwnd,
+        bbr_profile: o.string("bbr-profile")?,
         send_bps: string_to_bps(&o.string("up")?),
         recv_bps: string_to_bps(&o.string("down")?),
     });
-    let _ = o.string("bbr-profile")?;
     Ok(Arc::new(ShadowQuic {
         info: OutboundInfo { name, addr: proxy_core::addr::join_host_port(&server, port), kind: "ShadowQuic", udp: true },
         cfg,
@@ -322,7 +323,7 @@ impl ShadowQuic {
         let cfg = &self.cfg;
         let slot = Arc::new(SwitchSlot::default());
         let mut params = cfg.params.clone();
-        params.cc = Some(Arc::new(SwitchFactory { base: quic::cc_factory(&cfg.cc, cfg.cwnd), slot: slot.clone() }));
+        params.cc = Some(Arc::new(SwitchFactory { base: quic::cc_factory(&cfg.cc, cfg.cwnd, &cfg.bbr_profile), slot: slot.clone() }));
         let mut client = quinn::ClientConfig::new(cfg.jls.clone());
         client.transport_config(Arc::new(params.transport()));
         let q = quic::connect(quic::DialSpec {
@@ -366,9 +367,9 @@ impl ShadowQuic {
         st.tasks.lock().extend([t1, t2]);
         if cfg.send_bps > 0 || cfg.recv_bps > 0 {
             let conn = st.conn().clone();
-            let (send_bps, recv_bps, cwnd) = (cfg.send_bps, cfg.recv_bps, cfg.cwnd);
+            let (send_bps, recv_bps, cwnd, profile) = (cfg.send_bps, cfg.recv_bps, cfg.cwnd, cfg.bbr_profile.clone());
             tokio::spawn(async move {
-                let _ = tokio::time::timeout(BRUTAL_TIMEOUT, negotiate_brutal(conn, slot, send_bps, recv_bps, cwnd)).await;
+                let _ = tokio::time::timeout(BRUTAL_TIMEOUT, negotiate_brutal(conn, slot, send_bps, recv_bps, cwnd, profile)).await;
             });
         }
         *g = Some(st.clone());
@@ -377,7 +378,7 @@ impl ShadowQuic {
 }
 
 /// Client.negotiateBrutal: mihomo's private extension.
-async fn negotiate_brutal(conn: Connection, slot: Arc<SwitchSlot>, send_bps: u64, recv_bps: u64, cwnd: i64) -> io::Result<()> {
+async fn negotiate_brutal(conn: Connection, slot: Arc<SwitchSlot>, send_bps: u64, recv_bps: u64, cwnd: i64, bbr_profile: String) -> io::Result<()> {
     let (mut send, mut recv) = conn.open_bi().await.map_err(conn_err)?;
     let mut req = Vec::with_capacity(21);
     req.push(CMD_EXTENSION);
@@ -405,7 +406,7 @@ async fn negotiate_brutal(conn: Connection, slot: Arc<SwitchSlot>, send_bps: u64
     if !rx_auto && tx > 0 {
         slot.request(CcSwitch::Brutal(tx));
     } else {
-        slot.request(CcSwitch::Bbr(cwnd));
+        slot.request(CcSwitch::Bbr(cwnd, proxy_quic::bbr::Profile::named(&bbr_profile)));
     }
     let _ = send.finish();
     Ok(())

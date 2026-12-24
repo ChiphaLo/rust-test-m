@@ -52,6 +52,7 @@ struct Config {
     alpn: Vec<String>,
     cc: String,
     cwnd: i64,
+    bbr_profile: String,
     health_check: bool,
 }
 
@@ -104,6 +105,7 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         alpn,
         cc: o.string("congestion-controller")?,
         cwnd: o.int_or("cwnd", 0)?,
+        bbr_profile: o.string("bbr-profile")?,
         health_check: o.flag("health-check")?,
     });
     let mut max_conns = o.int_or("max-connections", 0)?;
@@ -227,7 +229,7 @@ impl Client {
     async fn dial_h3(&self) -> io::Result<Transport> {
         let params = QuicParams {
             max_idle: QUIC_MAX_IDLE,
-            cc: quic::cc_factory(&self.cfg.cc, self.cfg.cwnd),
+            cc: quic::cc_factory(&self.cfg.cc, self.cfg.cwnd, &self.cfg.bbr_profile),
             ..Default::default()
         };
         let mut client = quic::rustls_quic_config(&self.cfg.tls.config, &self.cfg.alpn)?;

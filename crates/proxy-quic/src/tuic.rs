@@ -65,6 +65,7 @@ struct Cfg {
     max_open: i64,
     cc: String,
     cwnd: u64,
+    bbr_profile: String,
     reduce_rtt: bool,
     uot: Option<u8>,
 }
@@ -191,6 +192,7 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         max_open: client_max_open,
         cc: o.string("congestion-controller")?,
         cwnd: cwnd.max(1) as u64,
+        bbr_profile: o.string("bbr-profile")?,
         reduce_rtt,
         uot: if uos { Some(uos_ver as u8) } else { None },
     };
@@ -334,8 +336,8 @@ impl Client {
         }
         *g = None;
         let cfg = &self.cfg;
-        let (cc, cwnd) = (cfg.cc.clone(), cfg.cwnd);
-        let factory = Arc::new(FnFactory(move |now, mtu| named_controller(&cc, cwnd, now, mtu)));
+        let (cc, cwnd, profile) = (cfg.cc.clone(), cfg.cwnd, cfg.bbr_profile.clone());
+        let factory = Arc::new(FnFactory(move |now, mtu| named_controller(&cc, cwnd, &profile, now, mtu)));
         let transport = cfg.params.transport(factory);
         let d = quic::dial(&cfg.host, cfg.port, &cfg.dial, SocketKind::Plain, cfg.crypto.clone(), transport, &cfg.server_name, cfg.reduce_rtt).await?;
         let tc = Arc::new(TConn { conn: d.conn.clone(), _endpoint: d.endpoint, sessions: Mutex::new(HashMap::new()) });

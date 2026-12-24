@@ -3,6 +3,7 @@
 
 use proxy_core::outbound::ParseFn;
 
+pub mod bbr;
 pub mod cc;
 pub mod h3;
 mod huffman_table;

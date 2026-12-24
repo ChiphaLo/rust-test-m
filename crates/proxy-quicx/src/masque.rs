@@ -189,6 +189,7 @@ struct Cfg {
     uri: Uri,
     cc: String,
     cwnd: i64,
+    bbr_profile: String,
     handshake_timeout: u64,
     dns: Vec<DnsServer>,
     has6: bool,
@@ -310,6 +311,7 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         uri,
         cc: o.string("congestion-controller")?,
         cwnd: o.int_or("cwnd", 0)?,
+        bbr_profile: o.string("bbr-profile")?,
         handshake_timeout,
         dns,
         has6,
@@ -344,7 +346,7 @@ async fn dial_quic(cfg: &Cfg, datagrams: bool) -> io::Result<QuicConn> {
         datagrams,
         initial_mtu: MASQUE_INITIAL_MTU,
         keep_alive: Some(Duration::from_secs(30)),
-        cc: quic::cc_factory(&cfg.cc, cfg.cwnd),
+        cc: quic::cc_factory(&cfg.cc, cfg.cwnd, &cfg.bbr_profile),
         ..Default::default()
     };
     let mut client = quinn::ClientConfig::new(Arc::new(
