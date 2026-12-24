@@ -152,7 +152,7 @@ fn check_upgrade(code: u16, reason: &str, headers: &[(String, String)]) -> io::R
         || !header_get(headers, "Connection").map(|v| v.eq_ignore_ascii_case("upgrade")).unwrap_or(false)
         || !header_get(headers, "Upgrade").map(|v| v.eq_ignore_ascii_case("websocket")).unwrap_or(false)
     {
-        return Err(io::Error::new(io::ErrorKind::Other, format!("unexpected status: {code} {reason}")));
+        return Err(io::Error::other(format!("unexpected status: {code} {reason}")));
     }
     Ok(())
 }

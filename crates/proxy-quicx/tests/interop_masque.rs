@@ -105,11 +105,16 @@ async fn echo_udp(ob: &proxy_core::ArcOutbound, dst: Address) {
 async fn ip_mode(extra: &str) {
     let m = masq();
     let ob = outbound(&node(&m, extra));
+    eprintln!("[{extra}] tcp small");
     echo_tcp(&ob, tun("10.88.0.1", 7), 10).await;
+    eprintln!("[{extra}] tcp 2M");
     echo_tcp(&ob, tun("10.88.0.1", 7), 2 << 20).await;
+    eprintln!("[{extra}] tcp v6");
     echo_tcp(&ob, tun("fd88::1", 7), 100_000).await;
+    eprintln!("[{extra}] udp");
     echo_udp(&ob, tun("10.88.0.1", 7)).await;
     echo_udp(&ob, tun("fd88::1", 7)).await;
+    eprintln!("[{extra}] parallel");
     let mut js = Vec::new();
     for _ in 0..6 {
         let ob = ob.clone();
@@ -194,7 +199,7 @@ async fn socks_to(socks: u16, ip: [u8; 4], port: u16) -> tokio::net::TcpStream {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn throughput() {
-    let bytes: u64 = 100 << 20;
+    let bytes: u64 = std::env::var("QX_BYTES").ok().and_then(|v| v.parse().ok()).unwrap_or(100) << 20;
     let modes: Vec<String> = std::env::var("QX_MODES").map(|m| m.split(';').map(|x| x.to_string()).collect()).unwrap_or(vec!["".into(), ", network: h2".into()]);
     let skip_go = std::env::var("QX_SKIPGO").is_ok();
     for extra in modes.iter().map(|s| s.as_str()) {
@@ -223,3 +228,4 @@ async fn throughput() {
         println!("THROUGHPUT masque{extra}: rust down {rd:.0} MB/s up {ru:.0} MB/s | mihomo-client down {gd:.0} MB/s up {gu:.0} MB/s");
     }
 }
+

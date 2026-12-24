@@ -111,7 +111,14 @@ fn median(mut v: Vec<f64>) -> f64 {
 async fn bench(c: Case) {
     let n = mb() << 20;
     let sp = free_port();
-    let srv = Server::start(&format!("listeners:\n  - {}\n", c.listener.replace("{PORT}", &sp.to_string())));
+    let (cert, key) = cert();
+    let listener = c
+        .listener
+        .replace("{PORT}", &sp.to_string())
+        .replace("{DEST}", &free_port().to_string())
+        .replace("{CERT}", &cert)
+        .replace("{KEY}", &key);
+    let srv = Server::start(&format!("listeners:\n  - {listener}\n"));
     pin_pid(srv.pid(), "1-3");
     let out = c.outbound.replace("{PORT}", &sp.to_string());
     let sink = free_port();
@@ -204,6 +211,50 @@ bench_case!(bench_snell_v3, Case {
     listener: "{name: in1, type: snell, listen: 127.0.0.1, port: {PORT}, psk: snellpsk, version: 3}".into(),
     outbound: "{name: t1, type: snell, server: 127.0.0.1, port: {PORT}, psk: snellpsk, version: 3}".into(),
 });
+
+/// A camouflage TLS server (`{DEST}`) next to the shadowsocks listener.
+fn ss_xtls(label: &'static str, security: &str, plugin_out: &str) -> Case {
+    let dest = "{name: dest, type: http, listen: 127.0.0.1, port: {DEST}, certificate: {CERT}, private-key: {KEY}}";
+    let security = security.replace("{D}", "127.0.0.1:{DEST}");
+    Case {
+        label,
+        listener: format!("{{name: in1, type: shadowsocks, listen: 127.0.0.1, port: {{PORT}}, cipher: aes-128-gcm, password: pw, {security}}}\n  - {dest}"),
+        outbound: format!("{{name: t1, type: ss, server: 127.0.0.1, port: {{PORT}}, cipher: aes-128-gcm, password: pw, {plugin_out}}}"),
+    }
+}
+
+bench_case!(
+    bench_ss_shadowtls_v3,
+    ss_xtls(
+        "ss aes-128-gcm + shadow-tls v3",
+        "shadow-tls: {enable: true, version: 3, users: [{name: su, password: stpw}], handshake: {dest: '{D}'}}",
+        "plugin: shadow-tls, plugin-opts: {host: example.com, password: stpw, version: 3, skip-cert-verify: true}, client-fingerprint: chrome"
+    )
+);
+bench_case!(
+    bench_ss_shadowtls_v2,
+    ss_xtls(
+        "ss aes-128-gcm + shadow-tls v2",
+        "shadow-tls: {enable: true, version: 2, password: stpw, handshake: {dest: '{D}'}}",
+        "plugin: shadow-tls, plugin-opts: {host: example.com, password: stpw, version: 2, skip-cert-verify: true}"
+    )
+);
+bench_case!(
+    bench_ss_restls,
+    ss_xtls(
+        "ss aes-128-gcm + restls tls13",
+        "res-tls: {enable: true, dest: '{D}', password: rpw}",
+        "plugin: restls, plugin-opts: {host: example.com, password: rpw, version-hint: tls13, skip-cert-verify: true}, client-fingerprint: chrome"
+    )
+);
+bench_case!(
+    bench_ss_jls,
+    ss_xtls(
+        "ss aes-128-gcm + jls",
+        "jls-config: {enable: true, users: [{username: ju, password: jp}], sni: example.com, dest: '{D}'}",
+        "plugin: jls, plugin-opts: {host: example.com, username: ju, password: jp}, client-fingerprint: chrome"
+    )
+);
 
 // ---------------------------------------------------------------------
 // A native Rust Shadowsocks AEAD server (legacy AEAD is symmetric: the

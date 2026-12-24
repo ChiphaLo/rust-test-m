@@ -43,6 +43,8 @@ const CONNECT_SNI: &str = "consumer-masque.cloudflareclient.com";
 const L4_CONNECT_SNI: &str = "consumer-masque-proxy.cloudflareclient.com";
 const CONNECT_URI: &str = "https://cloudflareaccess.com";
 const SETTING_H3_DATAGRAM_00: u64 = 0x276;
+/// mihomo's quic.Config InitialPacketSize for MASQUE.
+const MASQUE_INITIAL_MTU: u16 = 1242;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Network {
@@ -340,7 +342,7 @@ impl Drop for Tunnel {
 async fn dial_quic(cfg: &Cfg, datagrams: bool) -> io::Result<QuicConn> {
     let params = QuicParams {
         datagrams,
-        initial_mtu: 1242,
+        initial_mtu: MASQUE_INITIAL_MTU,
         keep_alive: Some(Duration::from_secs(30)),
         cc: quic::cc_factory(&cfg.cc, cfg.cwnd),
         ..Default::default()
@@ -385,6 +387,17 @@ fn route_advertisement() -> Vec<u8> {
     c
 }
 
+/// `send_datagram_wait`, re-armed periodically: quinn can miss the wake-up
+/// when the buffer drains between its failed attempt and its wait.
+async fn send_datagram(conn: &quinn::Connection, d: Bytes) -> Result<(), quinn::SendDatagramError> {
+    loop {
+        match tokio::time::timeout(Duration::from_millis(50), conn.send_datagram_wait(d.clone())).await {
+            Ok(r) => return r,
+            Err(_) => continue,
+        }
+    }
+}
+
 /// HTTP/3 CONNECT-IP (ConnectTunnel).
 async fn start_h3(cfg: &Cfg, stack: NetStack, running: Arc<AtomicBool>) -> io::Result<Tunnel> {
     if cfg.uri.templated {
@@ -422,6 +435,14 @@ async fn start_h3(cfg: &Cfg, stack: NetStack, running: Arc<AtomicBool>) -> io::R
     let qsid = prefix.clone();
     prefix.push(0); // context ID 0
     let mut tasks = Vec::new();
+    // The largest IP packet a datagram can always carry: quinn never goes
+    // below the initial MTU (1242), so TCP segments are clamped to that and
+    // never depend on path MTU discovery or black-hole fallback.
+    let base_ip = {
+        let cur = conn.stats().path.current_mtu as usize;
+        conn.max_datagram_size().unwrap_or(1150).saturating_sub(cur.saturating_sub(MASQUE_INITIAL_MTU as usize)).saturating_sub(prefix.len())
+    };
+    stack.set_tunnel_limit(Some(base_ip));
     // downlink: datagrams into the stack
     {
         let conn = conn.clone();
@@ -452,27 +473,25 @@ async fn start_h3(cfg: &Cfg, stack: NetStack, running: Arc<AtomicBool>) -> io::R
         let running = running.clone();
         tasks.push(tokio::spawn(async move {
             let mut batch = Vec::new();
+            let mut d = BytesMut::with_capacity(64 << 10);
             'outer: loop {
-                stack.next_output(&mut batch).await;
-                if std::env::var("QX_DEBUG").is_ok() { eprintln!("UP batch={} maxdg={:?}", batch.len(), conn.max_datagram_size()); }
+                if !stack.next_output(&mut batch).await {
+                    break;
+                }
                 for mut p in batch.drain(..) {
                     if prepare_outgoing(&mut p).is_none() {
                         continue;
                     }
-                    let mut d = BytesMut::with_capacity(prefix.len() + p.len());
+                    if d.capacity() < prefix.len() + p.len() {
+                        d.reserve(64 << 10);
+                    }
                     d.extend_from_slice(&prefix);
                     d.extend_from_slice(&p);
-                    let d = d.freeze();
-                    // before path MTU discovery grows the datagram size, wait a
-                    // little rather than drop full-sized packets
-                    let mut waited = 0;
-                    while conn.max_datagram_size().map(|m| m < d.len()).unwrap_or(false) && waited < 100 {
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                        waited += 1;
-                    }
-                    match conn.send_datagram_wait(d).await {
-                        Ok(()) => {}
-                        Err(quinn::SendDatagramError::TooLarge) => continue,
+                    let dg = d.split().freeze();
+                    // quic-go SendDatagram blocks while its queue is full and
+                    // drops what does not fit the current path MTU
+                    match send_datagram(&conn, dg).await {
+                        Ok(()) | Err(quinn::SendDatagramError::TooLarge) => {}
                         Err(_) => break 'outer,
                     }
                 }
@@ -546,6 +565,7 @@ async fn start_h2(cfg: &Cfg, stack: NetStack, running: Arc<AtomicBool>) -> io::R
     }
     let mut body = resp.into_body();
     let mut tasks = vec![conn_task];
+    stack.set_tunnel_limit(None);
     {
         let stack = stack.clone();
         let running = running.clone();
@@ -585,7 +605,10 @@ async fn start_h2(cfg: &Cfg, stack: NetStack, running: Arc<AtomicBool>) -> io::R
         tasks.push(tokio::spawn(async move {
             let mut batch = Vec::new();
             loop {
-                stack.next_output(&mut batch).await;
+                if !stack.next_output(&mut batch).await {
+                    running.store(false, Ordering::Release);
+                    return;
+                }
                 let mut out = BytesMut::with_capacity(batch.iter().map(|p| p.len() + 6).sum());
                 for mut p in batch.drain(..) {
                     if prepare_outgoing(&mut p).is_none() {

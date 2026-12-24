@@ -7,6 +7,7 @@ description = "Native AnyTLS, Mieru, Sudoku, Miu and GostRelay outbounds"
 
 [dependencies]
 proxy-core.workspace = true
+proxy-xtls = { path = "../proxy-xtls" }
 tokio.workspace = true
 bytes.workspace = true
 async-trait.workspace = true

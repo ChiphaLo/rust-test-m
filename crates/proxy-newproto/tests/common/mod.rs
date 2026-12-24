@@ -337,3 +337,40 @@ pub async fn compare_throughput(label: &str, ob: &ArcOutbound, client_proxy_yaml
     );
     (ours_down, ours_up, go_down, go_up)
 }
+
+/// A TLS 1.2-only HTTPS-like site (camouflage destination for Restls tls12):
+/// completes the handshake, then reads and discards until EOF.
+pub async fn tls12_site(cert: &str, key: &str) -> u16 {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert).unwrap().map(|c| c.unwrap()).collect();
+    let key = PrivateKeyDer::from_pem_file(key).unwrap();
+    #[allow(deprecated)]
+    let prov = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let cfg = rustls::ServerConfig::builder_with_provider(prov)
+        .with_protocol_versions(&[&rustls::version::TLS12])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .unwrap();
+    let acc = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(cfg));
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((s, _)) = l.accept().await else { return };
+            let acc = acc.clone();
+            tokio::spawn(async move {
+                if let Ok(mut t) = acc.accept(s).await {
+                    let mut b = vec![0u8; 16384];
+                    while let Ok(n) = t.read(&mut b).await {
+                        if n == 0 {
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    });
+    port
+}

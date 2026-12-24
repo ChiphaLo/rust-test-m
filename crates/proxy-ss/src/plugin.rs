@@ -33,49 +33,75 @@ pub enum Plugin {
     V2ray(WsPlugin),
     Gost(WsPlugin),
     Kcptun(Arc<kcptun::Client>),
+    /// shadow-tls / restls / jls through proxy-xtls
+    Xtls(XtlsLayer),
 }
 
-/// shadow-tls plugin options (mihomo `shadowTLSOption`), ready to be handed
-/// to the proxy-xtls implementation.
-#[derive(Clone, Debug, Default)]
-pub struct ShadowTlsPluginOpts {
-    pub password: String,
-    pub host: String,
-    pub fingerprint: String,
-    pub certificate: String,
-    pub private_key: String,
-    pub skip_cert_verify: bool,
-    pub name_cert_verify: String,
-    pub version: i64,
-    pub alpn: Vec<String>,
-    pub client_fingerprint: String,
+/// A proxy-xtls TLS layer (mihomo `shadowtls.NewShadowTLS`,
+/// `restls.NewRestls`, `jls.NewClient`) in its Shadowsocks/Snell plugin form.
+#[derive(Clone)]
+pub struct XtlsLayer {
+    pub security: proxy_xtls::Security,
+    pub tls: TlsOptions,
 }
 
-/// restls plugin options (mihomo `restlsOption`).
-#[derive(Clone, Debug, Default)]
-pub struct RestlsPluginOpts {
-    pub password: String,
-    pub host: String,
-    pub version_hint: String,
-    pub restls_script: String,
-    pub fingerprint: String,
-    pub skip_cert_verify: bool,
-    pub name_cert_verify: String,
-    pub force_tls12: bool,
-    pub client_fingerprint: String,
+impl XtlsLayer {
+    /// mihomo's mode name (`shadow-tls`, `restls`, `jls`).
+    pub fn mode(&self) -> &'static str {
+        match self.security {
+            proxy_xtls::Security::Restls(_) => "restls",
+            proxy_xtls::Security::Jls(_) => "jls",
+            _ => "shadow-tls",
+        }
+    }
+
+    /// Run the TLS layer over `s`. Errors carry mihomo's wording:
+    /// shadow-tls errors are returned as is, restls/jls ones as
+    /// "<addr> (restls) connect error: ...".
+    pub async fn connect(&self, s: BoxStream, addr: &str) -> io::Result<BoxStream> {
+        match proxy_xtls::connect(s, "", &[], &self.tls, &self.security).await {
+            Ok(s) => Ok(s),
+            Err(e) => match self.security {
+                proxy_xtls::Security::Restls(_) | proxy_xtls::Security::Jls(_) => {
+                    Err(io::Error::new(e.kind(), format!("{addr} ({}) connect error: {e}", self.mode())))
+                }
+                _ => Err(e),
+            },
+        }
+    }
 }
 
-/// jls plugin options (mihomo `jlsOption`).
-#[derive(Clone, Debug, Default)]
-pub struct JlsPluginOpts {
-    pub host: String,
-    pub username: String,
-    pub password: String,
-    pub alpn: Vec<String>,
-    pub client_fingerprint: String,
+/// Decode the plugin options of `mode` (shadow-tls / restls / jls) as
+/// mihomo does: required keys first (`'' has unset fields: ...`), then
+/// the transport's own config constructor. A missing (nil) option map
+/// decodes to zero values without error, so e.g. restls then fails on the
+/// empty version hint and jls on the empty server name, like mihomo.
+pub fn parse_xtls_plugin(mode: &str, o: Opts<'_>, present: bool, client_fingerprint: &str) -> OptResult<XtlsLayer> {
+    use proxy_xtls::{jls::JlsConfig, restls::RestlsConfig, shadowtls::ShadowTlsConfig, Security};
+    let zero_yaml = match mode {
+        "shadow-tls" => "{host: ''}",
+        "restls" => "{host: '', password: '', version-hint: ''}",
+        _ => "{host: '', username: '', password: ''}",
+    };
+    let zero = proxy_core::value::parse_yaml(zero_yaml).map_err(OptError)?;
+    let o = if present { o } else { Opts::new(&zero) };
+    let security = match mode {
+        "shadow-tls" => {
+            check_required(&o, true, &["host"])?;
+            Security::ShadowTls(ShadowTlsConfig::from_plugin_opts(&o)?)
+        }
+        "restls" => {
+            check_required(&o, true, &["password", "host", "version-hint"])?;
+            Security::Restls(RestlsConfig::from_plugin_opts(&o)?)
+        }
+        _ => {
+            check_required(&o, true, &["host", "username", "password"])?;
+            Security::Jls(JlsConfig::from_plugin_opts(&o)?)
+        }
+    };
+    let tls = TlsOptions { client_fingerprint: client_fingerprint.to_string(), ..Default::default() };
+    Ok(XtlsLayer { security, tls })
 }
-
-pub const SHADOWTLS_DEFAULT_ALPN: &[&str] = &["h2", "http/1.1"];
 
 fn unset(keys: &[&str]) -> OptError {
     OptError(format!("'' has unset fields: {}", keys.join(", ")))
@@ -93,53 +119,6 @@ fn check_required(o: &Opts<'_>, present: bool, keys: &[&str]) -> OptResult<()> {
     } else {
         Err(unset(&miss))
     }
-}
-
-pub fn parse_shadow_tls_opts(o: Opts<'_>, present: bool, client_fingerprint: &str) -> OptResult<ShadowTlsPluginOpts> {
-    check_required(&o, present, &["host"])?;
-    let alpn = if o.get("alpn").is_some() {
-        o.str_list("alpn")?
-    } else {
-        SHADOWTLS_DEFAULT_ALPN.iter().map(|s| s.to_string()).collect()
-    };
-    Ok(ShadowTlsPluginOpts {
-        password: o.string("password")?,
-        host: o.string("host")?,
-        fingerprint: o.string("fingerprint")?,
-        certificate: o.string("certificate")?,
-        private_key: o.string("private-key")?,
-        skip_cert_verify: o.flag("skip-cert-verify")?,
-        name_cert_verify: o.string("name-cert-verify")?,
-        version: o.int_or("version", 2)?,
-        alpn,
-        client_fingerprint: client_fingerprint.to_string(),
-    })
-}
-
-pub fn parse_restls_opts(o: Opts<'_>, present: bool, client_fingerprint: &str) -> OptResult<RestlsPluginOpts> {
-    check_required(&o, present, &["password", "host", "version-hint"])?;
-    Ok(RestlsPluginOpts {
-        password: o.string("password")?,
-        host: o.string("host")?,
-        version_hint: o.string("version-hint")?,
-        restls_script: o.string("restls-script")?,
-        fingerprint: o.string("fingerprint")?,
-        skip_cert_verify: o.flag("skip-cert-verify")?,
-        name_cert_verify: o.string("name-cert-verify")?,
-        force_tls12: o.flag("force-tls12")?,
-        client_fingerprint: client_fingerprint.to_string(),
-    })
-}
-
-pub fn parse_jls_opts(o: Opts<'_>, present: bool, client_fingerprint: &str) -> OptResult<JlsPluginOpts> {
-    check_required(&o, present, &["host", "username", "password"])?;
-    Ok(JlsPluginOpts {
-        host: o.string("host")?,
-        username: o.string("username")?,
-        password: o.string("password")?,
-        alpn: o.str_list("alpn")?,
-        client_fingerprint: client_fingerprint.to_string(),
-    })
 }
 
 fn ws_tls(o: &Opts<'_>, host: &str, headers: &[(String, String)]) -> OptResult<Option<Result<TlsClient, String>>> {
@@ -218,19 +197,19 @@ pub fn parse_ss_plugin(name: &str, o: Opts<'_>, present: bool, addr: &str, clien
             Ok(Plugin::Gost(p))
         }
         "shadow-tls" => {
-            let _opts = parse_shadow_tls_opts(o, present, client_fingerprint)
+            let l = parse_xtls_plugin("shadow-tls", o, present, client_fingerprint)
                 .map_err(|e| OptError(format!("ss {addr} initialize shadow-tls-plugin error: {e}")))?;
-            Err(OptError("shadow-tls plugin: pending proxy-xtls integration".into()))
+            Ok(Plugin::Xtls(l))
         }
         "restls" => {
-            let _opts = parse_restls_opts(o, present, client_fingerprint)
+            let l = parse_xtls_plugin("restls", o, present, client_fingerprint)
                 .map_err(|e| OptError(format!("ss {addr} initialize restls-plugin error: {e}")))?;
-            Err(OptError("restls plugin: pending proxy-xtls integration".into()))
+            Ok(Plugin::Xtls(l))
         }
         "jls" => {
-            let _opts = parse_jls_opts(o, present, client_fingerprint)
+            let l = parse_xtls_plugin("jls", o, present, client_fingerprint)
                 .map_err(|e| OptError(format!("ss {addr} initialize jls-plugin error: {e}")))?;
-            Err(OptError("jls plugin: pending proxy-xtls integration".into()))
+            Ok(Plugin::Xtls(l))
         }
         "kcptun" => {
             let cfg = kcptun::Config::from_opts(&o).map_err(|e| OptError(format!("ss {addr} initialize kcptun-plugin error: {e}")))?;
@@ -276,18 +255,21 @@ async fn dial_ws(s: BoxStream, p: &WsPlugin, server: &str, gost: bool) -> io::Re
 }
 
 /// Dial the server and apply the stream plugin (mihomo `dialContext` +
-/// the obfs part of `StreamConnContext`).
-pub async fn dial_transport(p: &Plugin, server: &str, port: u16, d: &DialOpts) -> io::Result<BoxStream> {
+/// the obfs part of `StreamConnContext`), with mihomo's error wording
+/// ("<addr> connect error: ..." for the dial and the websocket plugins).
+pub async fn dial_transport(p: &Plugin, server: &str, port: u16, d: &DialOpts, addr: &str) -> io::Result<BoxStream> {
+    let wrap = |e: io::Error| io::Error::new(e.kind(), format!("{addr} connect error: {e}"));
     if let Plugin::Kcptun(k) = p {
-        return k.open_stream(server, port, d).await;
+        return k.open_stream(server, port, d).await.map_err(wrap);
     }
-    let tcp = dialer::connect_tcp(server, port, d).await?;
+    let tcp = dialer::connect_tcp(server, port, d).await.map_err(wrap)?;
     let s: BoxStream = Box::new(tcp);
     Ok(match p {
         Plugin::None | Plugin::Kcptun(_) => s,
         Plugin::ObfsHttp { host, port } => Box::new(HttpObfs::new(s, host, port)),
         Plugin::ObfsTls { host } => Box::new(TlsObfs::new(s, host)),
-        Plugin::V2ray(w) => dial_ws(s, w, server, false).await?,
-        Plugin::Gost(w) => dial_ws(s, w, server, true).await?,
+        Plugin::V2ray(w) => dial_ws(s, w, server, false).await.map_err(wrap)?,
+        Plugin::Gost(w) => dial_ws(s, w, server, true).await.map_err(wrap)?,
+        Plugin::Xtls(l) => return l.connect(s, addr).await,
     })
 }

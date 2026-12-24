@@ -7,6 +7,7 @@ description = "mihomo vmess / vless / trojan / x365 outbounds and their v2ray tr
 
 [dependencies]
 proxy-core.workspace = true
+proxy-xtls = { path = "../proxy-xtls" }
 tokio.workspace = true
 bytes.workspace = true
 futures.workspace = true
@@ -33,3 +34,7 @@ rustls.workspace = true
 tokio-rustls.workspace = true
 sha3 = "0.10"
 crc32fast = "1"
+blake3.workspace = true
+ctr.workspace = true
+x25519-dalek.workspace = true
+ml-kem = "0.3.8"

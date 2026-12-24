@@ -24,6 +24,16 @@ blake2 = "0.10"
 hmac.workspace = true
 libc.workspace = true
 socket2.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+rustls-pki-types.workspace = true
+aes.workspace = true
+ctr.workspace = true
+aes-gcm.workspace = true
+cbc = "0.1"
+sha1.workspace = true
+sha2.workspace = true
+md-5.workspace = true
 smoltcp = { path = "vendor/smoltcp", package = "smoltcp-pt", default-features = false, features = [
     "std", "log", "medium-ip", "proto-ipv4", "proto-ipv6", "proto-ipv4-fragmentation",
     "socket-tcp", "socket-udp", "async", "socket-tcp-cubic", "socket-tcp-reno",

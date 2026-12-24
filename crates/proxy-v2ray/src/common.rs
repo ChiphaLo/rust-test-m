@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 
 use proxy_core::{OptError, OptResult, Opts};
 use rand::Rng;
@@ -375,62 +376,30 @@ impl H2Options {
     }
 }
 
-/// Security layers implemented by the proxy-xtls crate. Until it is wired
-/// in, a node that enables one of them is rejected at parse time.
-/// (mihomo's "enabled" tests: reality `public-key`, shadow-tls `password`
-/// or `version`, restls `password`/`version-hint`/`restls-script`, jls
-/// `username`/`password`.)
-pub fn pending_security(o: &Opts<'_>) -> OptResult<Vec<&'static str>> {
-    let mut modes = Vec::new();
-    let st = o.map_or_empty("shadow-tls-opts")?;
-    if !st.string("password")?.is_empty() || st.int_or("version", 0)? != 0 {
-        modes.push("ShadowTLS");
-    }
-    let rt = o.map_or_empty("restls-opts")?;
-    if !rt.string("password")?.is_empty() || !rt.string("version-hint")?.is_empty() || !rt.string("restls-script")?.is_empty() {
-        modes.push("Restls");
-    }
-    let jt = o.map_or_empty("jls-opts")?;
-    if !jt.string("username")?.is_empty() || !jt.string("password")?.is_empty() {
-        modes.push("JLS");
-    }
-    let re = o.map_or_empty("reality-opts")?;
-    if !re.string("public-key")?.is_empty() {
-        modes.push("REALITY");
-    }
-    Ok(modes)
-}
-
-/// mihomo's security-mode validation followed by the pending-integration
-/// rejection. `tlsmirror` is passed when `tlsmirror-opts.primary-key` is set.
-pub fn check_security(o: &Opts<'_>, tls: bool, tlsmirror: bool) -> OptResult<()> {
-    let mut modes = pending_security(o)?;
-    if tlsmirror {
-        modes.push("TLSMirror");
-    }
-    if modes.len() > 1 {
-        return Err(OptError(format!("security modes are mutually exclusive: {}", modes.join(", "))));
-    }
-    if let Some(m) = modes.first() {
+/// mihomo's security-mode parsing and validation for vmess / vless /
+/// trojan: the configs are parsed in mihomo's order (shadow-tls, restls,
+/// jls, reality), then "security modes are mutually exclusive" (with
+/// TLSMirror for vmess) and "<mode> requires TLS".
+pub fn security(o: &Opts<'_>, tls: bool, tlsmirror: bool) -> OptResult<Arc<proxy_xtls::Security>> {
+    let sec = match proxy_xtls::Security::from_opts(o) {
+        Ok(s) => s,
+        Err(e) if tlsmirror && e.0.starts_with("security modes are mutually exclusive: ") => {
+            return Err(OptError(format!("{}, TLSMirror", e.0)));
+        }
+        Err(e) => return Err(e),
+    };
+    let mode = match (sec.mode_name(), tlsmirror) {
+        (Some(m), true) => return Err(OptError(format!("security modes are mutually exclusive: {m}, TLSMirror"))),
+        (Some(m), false) => Some(m),
+        (None, true) => Some("TLSMirror"),
+        (None, false) => None,
+    };
+    if let Some(m) = mode {
         if !tls {
             return Err(OptError(format!("{m} requires TLS")));
         }
-        return Err(pending_error(m));
     }
-    Ok(())
-}
-
-pub fn pending_error(mode: &str) -> OptError {
-    let opt = match mode {
-        "ShadowTLS" => "shadow-tls-opts",
-        "Restls" => "restls-opts",
-        "JLS" => "jls-opts",
-        "REALITY" => "reality-opts",
-        "TLSMirror" => "tlsmirror-opts",
-        "vision" => "flow",
-        other => other,
-    };
-    OptError(format!("{opt}: pending proxy-xtls integration"))
+    Ok(Arc::new(sec))
 }
 
 /// Go `strconv.Atoi` restricted to what `ParseRange` needs.

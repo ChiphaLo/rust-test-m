@@ -1,6 +1,6 @@
 # Vendored smoltcp 0.12.0 (0BSD) with TCP sender fixes for proxy-tunnel:
 # Linux-like minimum RTO, NewReno-style fast retransmit (one segment instead
-# of go-back-N) and one congestion signal per loss episode. See PATCHES.md.
+# of go-back-N) and one congestion signal per loss episode. See ../README.md.
 
 [package]
 edition = "2021"

@@ -95,9 +95,13 @@ impl GunClient {
             None => raw,
             Some(t) => {
                 let (s, alpn) = t.handshake(raw).await?;
+                if !t.security.is_none() {
+                    // shadowtls / restls / reality / jls: no negotiated ALPN to check
+                    return super::h2conn::handshake(s).await;
+                }
                 let p = alpn.map(|a| String::from_utf8_lossy(&a).into_owned()).unwrap_or_default();
                 if p != "h2" {
-                    return Err(io::Error::new(io::ErrorKind::Other, format!("http2: unexpected ALPN protocol {p}, want h2")));
+                    return Err(io::Error::other(format!("http2: unexpected ALPN protocol {p}, want h2")));
                 }
                 s
             }

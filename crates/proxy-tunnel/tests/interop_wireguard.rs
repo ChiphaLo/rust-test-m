@@ -487,3 +487,53 @@ async fn dbg_frag() {
         println!("size {sz}: {:?}", r.map(|x| x.map(|(n, _)| n)));
     }
 }
+
+// ------------------------------------------------------- lossy link
+
+/// A UDP relay (tests/lossyrelay, built to /home/claude/bin/lossyrelay or
+/// LOSSYRELAY) between the client and the server that drops a share of the
+/// datagrams in each direction and delays the rest, to see how the
+/// userspace TCP recovers from loss.
+struct Relay(Child);
+
+impl Relay {
+    fn start(server_port: &str, loss_pct: f64, delay_ms: u64) -> (Relay, u16) {
+        let port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let bin = std::env::var("LOSSYRELAY").unwrap_or_else(|_| "/home/claude/bin/lossyrelay".into());
+        let mut child = Command::new(bin)
+            .args([port.to_string(), server_port.to_string(), loss_pct.to_string(), delay_ms.to_string()])
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start lossyrelay (cd tests/lossyrelay && go build -o /home/claude/bin/lossyrelay .)");
+        let mut l = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut l).unwrap();
+        assert!(l.starts_with("READY"));
+        (Relay(child), port)
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Throughput over a lossy, delayed link (WG_LOSS percent per direction,
+/// WG_DELAY_MS one way; defaults 0.1 % and 10 ms).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn lossy_throughput() {
+    let loss: f64 = std::env::var("WG_LOSS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1);
+    let delay: u64 = std::env::var("WG_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10);
+    let srv = WgServer::start(&[]);
+    let (_relay, port) = Relay::start(srv.get("LISTEN"), loss, delay);
+    let yaml = srv.client("").replace(&format!("port: {}", srv.get("LISTEN")), &format!("port: {port}"));
+    let ob = make(&yaml);
+    let n: usize = std::env::var("WG_BENCH_MB").ok().and_then(|v| v.parse().ok()).unwrap_or(40) * 1_000_000;
+    for _ in 0..3 {
+        let d = download(&ob, "10.77.0.1", n).await;
+        let u = upload(&ob, "10.77.0.1", n).await;
+        println!("lossy ({loss}% loss, {delay} ms one way): download {d:.1} MB/s upload {u:.1} MB/s");
+    }
+}

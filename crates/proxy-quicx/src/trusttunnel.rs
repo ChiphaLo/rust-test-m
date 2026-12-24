@@ -76,6 +76,14 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     }
     if let Some(ech) = o.map("ech-opts")? {
         if ech.flag("enable")? {
+            // ech.go parses the config like mihomo before ECH is used
+            let c = ech.string("config")?;
+            if !c.is_empty() {
+                base64::engine::general_purpose::STANDARD
+                    .decode(c.as_bytes())
+                    .map_err(|e| OptError(format!("base64 decode ech config string failed: {e}")))?;
+            }
+            let _ = ech.string("query-server-name")?;
             log::warn!("[TrustTunnel]({name}) ech-opts is not supported natively; connecting without ECH");
         }
     }

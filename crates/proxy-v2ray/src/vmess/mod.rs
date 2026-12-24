@@ -218,8 +218,16 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     let addr = proxy_core::addr::join_host_port(&server, port);
     let tlsmirror = !o.map_or_empty("tlsmirror-opts")?.string("primary-key")?.is_empty();
     crate::ech::parse(o)?;
-    crate::common::check_security(o, tls, tlsmirror)?;
-    let st = crate::stack::StackOptions::parse(o, &server, port, tls, crate::stack::Proto::Vmess)?;
+    let security = crate::common::security(o, tls, tlsmirror)?;
+    if network == "mkcp" || network == "kcp" {
+        if let Some(m @ ("ShadowTLS" | "Restls" | "JLS")) = security.mode_name() {
+            return Err(OptError(format!("{m} only supports TCP transports")));
+        }
+    }
+    if tlsmirror {
+        return Err(OptError("tlsmirror-opts: not supported by this build".into()));
+    }
+    let st = crate::stack::StackOptions::parse(o, &server, port, tls, crate::stack::Proto::Vmess, security)?;
     let transport = st.build(&network)?;
     let dial = proxy_core::DialOpts::from_opts(o)?;
     Ok(Arc::new(Vmess {

@@ -127,3 +127,76 @@ async fn sudoku_throughput() {
         compare_throughput(&format!("sudoku{cx}"), &ob, &p, 128 << 20).await;
     }
 }
+
+/// HTTPMask tunnel modes (stream / poll / auto / ws) against mihomo's sudoku
+/// listener with the matching `http-mask-mode`, with and without the early
+/// handshake (`multiplex: auto` skips it), session mux over a tunnel, and a
+/// path root.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn sudoku_http_tunnels() {
+    let echo = tcp_echo().await;
+    let uecho = udp_echo().await;
+    let cases: &[(&str, &str)] = &[
+        (", http-mask-mode: stream", ", http-mask-mode: stream"),
+        (", http-mask-mode: poll", ", http-mask-mode: poll"),
+        (", http-mask-mode: ws", ", http-mask-mode: ws"),
+        (", http-mask-mode: auto", ", http-mask-mode: auto"),
+        (", http-mask-mode: auto", ", http-mask-mode: poll"),
+        (", http-mask-mode: auto", ", http-mask-mode: ws"),
+        (", http-mask-mode: stream", ", http-mask-mode: stream, multiplex: auto"),
+        (", http-mask-mode: poll", ", http-mask-mode: poll, multiplex: auto"),
+        (", http-mask-mode: stream", ", http-mask-mode: stream, multiplex: 'on'"),
+        (", http-mask-mode: ws", ", http-mask-mode: ws, multiplex: 'on'"),
+        (", http-mask-mode: stream, path-root: pr", ", httpmask: {mode: stream, path-root: pr}"),
+        (", http-mask-mode: ws, enable-pure-downlink: false", ", http-mask-mode: ws, enable-pure-downlink: false"),
+        (", http-mask-mode: stream, aead-method: none, table-type: prefer_ascii", ", http-mask-mode: stream, aead-method: none, table-type: prefer_ascii"),
+        (", http-mask-mode: poll, custom-tables: [xpxvvpvv, vxpvxvvp]", ", http-mask-mode: poll, custom-tables: [xpxvvpvv, vxpvxvvp]"),
+    ];
+    for (sx, cx) in cases {
+        eprintln!("tunnel server[{sx}] client[{cx}]");
+        let (srv, port) = server(sx);
+        let ob = outbound(&client(port, cx));
+        check_tcp(&ob, echo, 300_000).await;
+        check_tcp(&ob, echo, 10).await;
+        let mut hs = Vec::new();
+        for _ in 0..3 {
+            let ob = ob.clone();
+            hs.push(tokio::spawn(async move { check_tcp(&ob, echo, 50_000).await }));
+        }
+        for h in hs {
+            h.await.unwrap();
+        }
+        check_udp(&ob, uecho).await;
+        println!("sudoku tunnel ok:{cx}");
+        drop(srv);
+    }
+    // a wrong key must fail on every tunnel mode
+    for m in ["stream", "poll", "ws"] {
+        let (_srv, port) = server(&format!(", http-mask-mode: {m}"));
+        let ob = outbound(&client(port, &format!(", http-mask-mode: {m}")).replace(KEY, "other-key"));
+        let r = tokio::time::timeout(Duration::from_secs(15), async {
+            let mut s = ob.dial_tcp(&local(echo)).await?;
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            s.write_all(b"x").await?;
+            let mut b = [0u8; 1];
+            s.read_exact(&mut b).await?;
+            Ok::<_, std::io::Error>(())
+        })
+        .await;
+        assert!(!matches!(r, Ok(Ok(()))), "{m}: wrong key accepted");
+    }
+}
+
+/// Loopback bulk transfer through the HTTP tunnels, ours vs mihomo as client.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn sudoku_tunnel_throughput() {
+    for m in ["stream", "ws", "poll"] {
+        let cx = format!(", http-mask-mode: {m}, enable-pure-downlink: false");
+        let (_srv, port) = server(&cx);
+        let ob = outbound(&client(port, &cx));
+        let p = client(port, &cx).replace("name: s,", "name: p,");
+        compare_throughput(&format!("sudoku-{m}"), &ob, &p, 32 << 20).await;
+    }
+}

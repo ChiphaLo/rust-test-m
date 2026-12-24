@@ -6,7 +6,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use proxy_core::addr::join_host_port;
 use proxy_core::dialer::{self, DialOpts};
-use proxy_core::outbound::{io_err, ArcOutbound, BoxDatagram, BoxStream, Outbound, OutboundInfo};
+use proxy_core::outbound::{ArcOutbound, BoxDatagram, BoxStream, Outbound, OutboundInfo};
 use proxy_core::{Address, OptError, OptResult, Opts};
 
 use crate::aead_stream::AeadStream;
@@ -83,10 +83,7 @@ pub fn parse_ss(o: &Opts<'_>) -> OptResult<ArcOutbound> {
 
 impl ShadowSocks {
     async fn transport(&self) -> io::Result<BoxStream> {
-        let s = plugin::dial_transport(&self.plugin, &self.server, self.port, &self.dial)
-            .await
-            .map_err(|e| io_err(format!("{} connect error: {e}", self.info.addr)))?;
-        Ok(s)
+        plugin::dial_transport(&self.plugin, &self.server, self.port, &self.dial, &self.info.addr).await
     }
 }
 

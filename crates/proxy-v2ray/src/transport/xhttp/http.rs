@@ -46,11 +46,17 @@ pub struct HttpTransport {
     h2: tokio::sync::Mutex<Option<SendRequest<Bytes>>>,
     idle: Mutex<Vec<BoxStream>>,
     closed: std::sync::atomic::AtomicBool,
+    /// Go adds `Accept-Encoding: gzip` unless `DisableCompression`
+    gzip: bool,
 }
 
 impl HttpTransport {
     pub fn new(version: HttpVersion, dial: DialFn) -> Arc<HttpTransport> {
-        Arc::new(HttpTransport { version, dial, h2: tokio::sync::Mutex::new(None), idle: Mutex::new(Vec::new()), closed: Default::default() })
+        Self::new_with(version, dial, true)
+    }
+
+    pub fn new_with(version: HttpVersion, dial: DialFn, gzip: bool) -> Arc<HttpTransport> {
+        Arc::new(HttpTransport { version, dial, h2: tokio::sync::Mutex::new(None), idle: Mutex::new(Vec::new()), closed: Default::default(), gzip })
     }
 
     /// `httputils.CloseTransport`: drop idle connections.
@@ -100,7 +106,7 @@ impl HttpTransport {
                 b = b.header("user-agent", ua);
             }
         }
-        if !h.has("Accept-Encoding") && !h.has("Range") && req.method != "HEAD" {
+        if self.gzip && !h.has("Accept-Encoding") && !h.has("Range") && req.method != "HEAD" {
             b = b.header("accept-encoding", "gzip");
         }
         if let Body::Full(d) = &body {
@@ -145,7 +151,7 @@ impl HttpTransport {
             _ => {}
         }
         h.write_h1(&mut head);
-        if !h.has("Accept-Encoding") {
+        if self.gzip && !h.has("Accept-Encoding") {
             head.push_str("Accept-Encoding: gzip\r\n");
         }
         head.push_str("\r\n");
@@ -282,7 +288,7 @@ impl H1Pipe {
         if let Some(m) = bad {
             let msg = format!("{m}: {code} {reason}");
             self.state = RespState::Failed(msg.clone());
-            return Err(io::Error::new(io::ErrorKind::Other, msg));
+            return Err(io::Error::other(msg));
         }
         self.state = if chunked {
             RespState::Chunked(None)
@@ -308,7 +314,7 @@ impl AsyncRead for H1Pipe {
         let this = &mut *self;
         loop {
             match &mut this.state {
-                RespState::Failed(m) => return Poll::Ready(Err(io::Error::new(io::ErrorKind::Other, m.clone()))),
+                RespState::Failed(m) => return Poll::Ready(Err(io::Error::other(m.clone()))),
                 RespState::Done => return Poll::Ready(Ok(())),
                 RespState::Head => {
                     if this.parse_head()? {
@@ -425,14 +431,13 @@ impl AsyncWrite for H1Pipe {
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = &mut *self;
-        if this.chunked_req && !this.req_done {
-            if this.wpos >= this.wbuf.len() {
+        if this.chunked_req && !this.req_done
+            && this.wpos >= this.wbuf.len() {
                 this.wbuf = b"0\r\n\r\n".to_vec();
                 this.wpos = 0;
                 this.wlen = 0;
                 this.req_done = true;
             }
-        }
         let Some(inner) = this.inner.as_mut() else { return Poll::Ready(Ok(())) };
         while this.wpos < this.wbuf.len() {
             let n = ready!(Pin::new(&mut *inner).poll_write(cx, &this.wbuf[this.wpos..]))?;

@@ -125,6 +125,9 @@ struct Config {
     server: String,
     port: u16,
     tls: TlsClient,
+    /// TLS options (for the ShadowTLS / Restls / JLS layers of proxy-xtls).
+    tlso: TlsOptions,
+    security: proxy_xtls::Security,
     pw_sha: [u8; 32],
     client_meta: String,
     idle_check: Duration,
@@ -361,7 +364,7 @@ impl Drop for AnyTlsStream {
     }
 }
 
-type TlsW = WriteHalf<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
+type TlsW = WriteHalf<BoxStream>;
 
 struct Writer {
     w: TlsW,
@@ -682,7 +685,12 @@ impl ClientInner {
         let pad = pf.record_sizes(0).first().copied().unwrap_or(0).max(0) as usize;
         first.extend_from_slice(&(pad as u16).to_be_bytes());
         first.resize(first.len() + pad, 0);
-        let mut tls = cfg.tls.connect(&cfg.server, tcp).await?;
+        let mut tls: BoxStream = if cfg.security.is_none() {
+            Box::new(cfg.tls.connect(&cfg.tlso.server_name, tcp).await?)
+        } else {
+            let alpn: Vec<&str> = cfg.tlso.alpn.iter().map(|s| s.as_str()).collect();
+            proxy_xtls::connect(Box::new(tcp), &cfg.tlso.server_name, &alpn, &cfg.tlso, &cfg.security).await?
+        };
         tls.write_all(&first).await?;
         tls.flush().await?;
         let (r, w) = tokio::io::split(tls);
@@ -757,36 +765,62 @@ impl Outbound for AnyTls {
     }
 }
 
-/// Shared check of the TLS security-mode options of AnyTLS (and similar).
-pub fn check_security_modes(o: &Opts<'_>) -> OptResult<()> {
+/// The TLS security modes of AnyTLS (`NewAnyTLS`): `ech-opts`, then
+/// `shadow-tls-opts`, `restls-opts` (SNI = `sni`) and `jls-opts`, parsed in
+/// mihomo's order with its errors, then the exclusivity check. AnyTLS has no
+/// `reality-opts`. ECH is validated but not offered (rustls/ring has no HPKE),
+/// as in the other crates of this workspace.
+pub fn security_modes(o: &Opts<'_>) -> OptResult<proxy_xtls::Security> {
+    if let Some(ech) = o.map("ech-opts")? {
+        let enable = ech.flag("enable")?;
+        let config = ech.string("config")?;
+        ech.string("query-server-name")?;
+        if enable {
+            if !config.is_empty() {
+                use base64::Engine;
+                base64::engine::general_purpose::STANDARD
+                    .decode(config.as_bytes())
+                    .map_err(|e| opt_err(format!("base64 decode ech config string failed: {e}")))?;
+            }
+            log::warn!("[AnyTLS] ech-opts.enable is not supported natively; connecting without ECH");
+        }
+    }
+    let st = match o.map("shadow-tls-opts")? {
+        Some(m) => proxy_xtls::shadowtls::ShadowTlsConfig::from_opts(&m)?,
+        None => None,
+    };
+    let sni = o.string("sni")?;
+    let fp = o.string("client-fingerprint")?;
+    let rs = match o.map("restls-opts")? {
+        Some(m) => proxy_xtls::restls::RestlsConfig::from_opts(&m, &sni, &fp)?,
+        None => None,
+    };
+    let js = match o.map("jls-opts")? {
+        Some(m) => proxy_xtls::jls::JlsConfig::from_opts(&m)?,
+        None => None,
+    };
     let mut modes = Vec::new();
-    let stls = o.map_or_empty("shadow-tls-opts")?;
-    if !stls.string("password")?.is_empty() || stls.int_or("version", 0)? != 0 {
+    if st.is_some() {
         modes.push("ShadowTLS");
     }
-    let restls = o.map_or_empty("restls-opts")?;
-    if !restls.string("password")?.is_empty()
-        || !restls.string("version-hint")?.is_empty()
-        || !restls.string("restls-script")?.is_empty()
-    {
+    if rs.is_some() {
         modes.push("Restls");
     }
-    let jls = o.map_or_empty("jls-opts")?;
-    if !jls.string("username")?.is_empty() || !jls.string("password")?.is_empty() {
+    if js.is_some() {
         modes.push("JLS");
     }
     if modes.len() > 1 {
         return Err(opt_err(format!("security modes are mutually exclusive: {}", modes.join(", "))));
     }
-    if o.map_or_empty("ech-opts")?.flag("enable")? {
-        return Err(opt_err("ech-opts: pending proxy-xtls integration"));
-    }
-    match modes.first() {
-        Some(&"ShadowTLS") => Err(opt_err("shadow-tls-opts: pending proxy-xtls integration")),
-        Some(&"Restls") => Err(opt_err("restls-opts: pending proxy-xtls integration")),
-        Some(&"JLS") => Err(opt_err("jls-opts: pending proxy-xtls integration")),
-        _ => Ok(()),
-    }
+    Ok(if let Some(c) = st {
+        proxy_xtls::Security::ShadowTls(c)
+    } else if let Some(c) = rs {
+        proxy_xtls::Security::Restls(c)
+    } else if let Some(c) = js {
+        proxy_xtls::Security::Jls(c)
+    } else {
+        proxy_xtls::Security::None
+    })
 }
 
 pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
@@ -794,7 +828,7 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     let port = o.req_port("port")?;
     let password = o.req_str("password")?;
     o.req_str("name")?;
-    check_security_modes(o)?;
+    let security = security_modes(o)?;
     let mut tlso = TlsOptions::from_opts(o, "sni")?;
     if tlso.server_name.is_empty() {
         tlso.server_name = server.clone();
@@ -814,6 +848,8 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         server: server.clone(),
         port,
         tls,
+        tlso,
+        security,
         pw_sha: Sha256::digest(password.as_bytes()).into(),
         client_meta: o.string("client-metadata")?,
         idle_check,

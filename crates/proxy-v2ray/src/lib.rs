@@ -1,5 +1,7 @@
 //! mihomo `vmess`, `vless`, `trojan` and `x365` outbounds with their v2ray
-//! transports (tcp, ws / httpupgrade, http, h2, grpc, xhttp).
+//! transports (tcp, ws / httpupgrade, http, h2, grpc, xhttp, mkcp, mekya),
+//! VLESS `encryption`, and the proxy-xtls security layers (REALITY, XTLS
+//! Vision, ShadowTLS, Restls, JLS) on every TLS-using transport.
 
 pub mod common;
 mod convert_data;

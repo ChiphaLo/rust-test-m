@@ -205,6 +205,7 @@ async fn bulk_loop(l: TcpListener) {
                         }
                         left -= k as u64;
                     }
+                    let _ = s.write_all(b"ok").await;
                 } else {
                     let mut left = n;
                     while left > 0 {
@@ -284,11 +285,12 @@ pub async fn download(ob: &ArcOutbound, bulk: u16, bytes: u64) -> f64 {
     s.write_all(&(bytes | (1 << 63)).to_be_bytes()).await.unwrap();
     s.flush().await.unwrap();
     let mut buf = vec![0u8; 256 * 1024];
-    let mut left = bytes;
+    // the data, then "ok"
+    let mut left = bytes + 2;
     while left > 0 {
         let n = s.read(&mut buf).await.unwrap();
         assert!(n > 0, "eof with {left} left");
-        left -= n as u64;
+        left = left.saturating_sub(n as u64);
     }
     bytes as f64 / t.elapsed().as_secs_f64() / 1e6
 }
@@ -332,11 +334,11 @@ pub async fn go_download(mixed: u16, bulk: u16, bytes: u64) -> f64 {
     let t = Instant::now();
     s.write_all(&(bytes | (1 << 63)).to_be_bytes()).await.unwrap();
     let mut buf = vec![0u8; 256 * 1024];
-    let mut left = bytes;
+    let mut left = bytes + 2;
     while left > 0 {
         let n = s.read(&mut buf).await.unwrap();
         assert!(n > 0);
-        left -= n as u64;
+        left = left.saturating_sub(n as u64);
     }
     bytes as f64 / t.elapsed().as_secs_f64() / 1e6
 }
@@ -355,4 +357,47 @@ pub async fn go_upload(mixed: u16, bulk: u16, bytes: u64) -> f64 {
     let mut ok = [0u8; 2];
     s.read_exact(&mut ok).await.unwrap();
     bytes as f64 / t.elapsed().as_secs_f64() / 1e6
+}
+
+pub fn x25519_keypair() -> (String, String) {
+    use base64::Engine;
+    let sk = x25519_dalek::StaticSecret::random_from_rng(rand::rngs::OsRng);
+    let pk = x25519_dalek::PublicKey::from(&sk);
+    let e = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    (e.encode(sk.to_bytes()), e.encode(pk.as_bytes()))
+}
+
+/// mihomo with an HTTPS "dest" listener (REALITY / ShadowTLS handshake
+/// target) and `inbound` (`{DEST}` = the dest address, `{PORT}` its port).
+pub fn start_with_dest(inbound: &str) -> (Server, u16) {
+    let dest = free_port();
+    let port = free_port();
+    let inbound = inbound.replace("{DEST}", &format!("127.0.0.1:{dest}")).replace("{PORT}", &port.to_string());
+    let cfg = format!(
+        "listeners:\n  - {{name: dest, type: http, listen: 127.0.0.1, port: {dest}, certificate: {{CERT}}, private-key: {{KEY}}}}\n  - {inbound}\n"
+    );
+    (Server::start(&cfg), port)
+}
+
+/// (inbound reality-config, outbound tls+reality options)
+pub fn reality_pair() -> (String, String) {
+    let (sk, pk) = x25519_keypair();
+    (
+        format!(", reality-config: {{dest: '{{DEST}}', private-key: '{sk}', short-id: ['0123456789abcdef'], server-names: [example.com]}}"),
+        format!(", tls: true, servername: example.com, client-fingerprint: chrome, reality-opts: {{public-key: '{pk}', short-id: '0123456789abcdef'}}"),
+    )
+}
+
+/// TCP sizes (and UDP) through `out` against `inbound` started with a dest.
+pub async fn run_case(inbound: &str, out: &str, udp: bool, multi: bool) {
+    eprintln!("case {out}");
+    let (srv, port) = start_with_dest(inbound);
+    let ob = outbound(&out.replace("{SPORT}", &port.to_string()));
+    for size in [1usize, 1000, 70_000, 3 * 1024 * 1024] {
+        check_tcp(&ob, size).await;
+    }
+    if udp {
+        check_udp(&ob, multi).await;
+    }
+    drop(srv);
 }

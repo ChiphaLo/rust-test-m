@@ -106,7 +106,10 @@ impl Controller for Brutal {
         if self.rtt.is_zero() {
             return BRUTAL_INITIAL_WINDOW;
         }
-        ((self.bps as f64 * self.rtt.as_secs_f64() / self.ack_rate) as u64).max(self.mtu)
+        // Go floors the window at one datagram; with less than two packets
+        // in flight the peer delays its ACK (quic-go: max_ack_delay 25 ms)
+        // and a sub-millisecond RTT would cap the rate far below `bps`.
+        ((self.bps as f64 * self.rtt.as_secs_f64() / self.ack_rate) as u64).max(4 * self.mtu)
     }
     fn clone_box(&self) -> Box<dyn Controller> {
         Box::new(self.clone())
@@ -238,7 +241,7 @@ impl Default for QuicParams {
             max_idle: Duration::from_secs(30),
             keep_alive: None,
             datagrams: false,
-            initial_mtu: 1252,
+            initial_mtu: 1280, // quic-go protocol.InitialPacketSize
             mtu_discovery: true,
             max_incoming_bidi: 100,
             max_incoming_uni: 100,
@@ -257,7 +260,10 @@ impl QuicParams {
         t.send_window(cw.max(16 << 20));
         t.max_idle_timeout(quinn::IdleTimeout::try_from(self.max_idle).ok());
         t.keep_alive_interval(self.keep_alive);
+        // quic-go pads Initials to InitialPacketSize and never goes below
+        // it, so it is quinn's floor too (black-hole fallback included)
         t.initial_mtu(self.initial_mtu.max(1200));
+        t.min_mtu(self.initial_mtu.max(1200));
         if !self.mtu_discovery {
             t.mtu_discovery_config(None);
         }
@@ -303,6 +309,21 @@ pub struct DialSpec<'a> {
 pub async fn connect(spec: DialSpec<'_>) -> io::Result<QuicConn> {
     let (sock, addr): (_, SocketAddr) = udp_for_server(spec.server, spec.port, spec.dial).await?;
     let std = sock.into_std()?;
+    // quic-go asks for 7 MiB socket buffers (setReceiveBuffer /
+    // setSendBuffer); without them bursts overflow the default 208 KiB
+    {
+        let s2 = socket2::SockRef::from(&std);
+        for size in [7usize << 20, 4 << 20, 2 << 20] {
+            if s2.set_recv_buffer_size(size).is_ok() && s2.recv_buffer_size().map(|r| r >= size).unwrap_or(false) {
+                break;
+            }
+        }
+        for size in [7usize << 20, 4 << 20, 2 << 20] {
+            if s2.set_send_buffer_size(size).is_ok() && s2.send_buffer_size().map(|r| r >= size).unwrap_or(false) {
+                break;
+            }
+        }
+    }
     let mut ec = EndpointConfig::default();
     let cid_len = spec.cid_len;
     ec.cid_generator(move || Box::new(quinn_proto::RandomConnectionIdGenerator::new(cid_len)));

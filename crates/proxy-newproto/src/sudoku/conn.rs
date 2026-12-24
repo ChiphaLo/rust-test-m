@@ -235,6 +235,10 @@ impl<S> SudokuStream<S> {
         }
     }
 
+    pub fn get_mut(&mut self) -> &mut S {
+        &mut self.io
+    }
+
     /// `RecordConn.Rekey`.
     pub fn rekey(&mut self, send: &[u8], recv: &[u8]) {
         if self.rec.method == Method::None {

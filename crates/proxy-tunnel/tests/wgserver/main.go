@@ -192,6 +192,20 @@ func main() {
 	// wireguard-go's event worker brings the interface up (and rebinds) a
 	// moment after Up() returns; let it settle before clients connect.
 	time.Sleep(300 * time.Millisecond)
+	// The rebind can lose the port (another socket took it while it was
+	// free): make sure the device holds it, asking for it again if not.
+	for i := 0; i < 100; i++ {
+		c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})
+		if err != nil {
+			break // in use: the device has it
+		}
+		_ = c.Close()
+		time.Sleep(50 * time.Millisecond)
+		if i%10 == 9 {
+			fmt.Fprintf(os.Stderr, "wgserver: port %d not bound, rebinding\n", port)
+			_ = dev.IpcSet(fmt.Sprintf("listen_port=%d\n", port))
+		}
+	}
 	fmt.Printf("LISTEN %d\n", port)
 	select {}
 }

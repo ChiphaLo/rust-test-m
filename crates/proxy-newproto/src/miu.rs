@@ -214,8 +214,56 @@ fn parse_uot_addr(b: &[u8]) -> io::Result<Option<(Address, usize)>> {
 
 // ------------------------------------------------------------------ lane
 
+/// The outer connection of a lane: rustls TLS, or a REALITY stream of
+/// proxy-xtls (`fd` is the TCP socket, for the liveness peek).
+enum LaneIo {
+    Tls(TlsStream<TcpStream>),
+    Boxed(BoxStream, i32),
+}
+
+impl LaneIo {
+    #[cfg(unix)]
+    fn raw_fd(&self) -> i32 {
+        use std::os::fd::AsRawFd;
+        match self {
+            LaneIo::Tls(t) => t.get_ref().0.as_raw_fd(),
+            LaneIo::Boxed(_, fd) => *fd,
+        }
+    }
+}
+
+impl AsyncRead for LaneIo {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            LaneIo::Tls(t) => Pin::new(t).poll_read(cx, buf),
+            LaneIo::Boxed(b, _) => Pin::new(b).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for LaneIo {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            LaneIo::Tls(t) => Pin::new(t).poll_write(cx, buf),
+            LaneIo::Boxed(b, _) => Pin::new(b).poll_write(cx, buf),
+        }
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            LaneIo::Tls(t) => Pin::new(t).poll_flush(cx),
+            LaneIo::Boxed(b, _) => Pin::new(b).poll_flush(cx),
+        }
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            LaneIo::Tls(t) => Pin::new(t).poll_shutdown(cx),
+            LaneIo::Boxed(b, _) => Pin::new(b).poll_shutdown(cx),
+        }
+    }
+}
+
 struct Lane {
-    tls: TlsStream<TcpStream>,
+    tls: LaneIo,
     rbuf: BytesMut,
     scheme: Arc<PaddingScheme>,
     peer_idle: i64,
@@ -258,8 +306,7 @@ impl Lane {
     fn alive(&self) -> (bool, bool) {
         #[cfg(unix)]
         {
-            use std::os::fd::AsRawFd;
-            let fd = self.tls.get_ref().0.as_raw_fd();
+            let fd = self.tls.raw_fd();
             let mut b = [0u8; 1];
             let n = unsafe { libc::recv(fd, b.as_mut_ptr() as *mut libc::c_void, 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
             if n < 0 {
@@ -334,6 +381,9 @@ struct MiuCfg {
     server: String,
     port: u16,
     tls: TlsClient,
+    tlso: TlsOptions,
+    /// `Security::Reality` when `reality-opts` has a public key.
+    reality: Option<proxy_xtls::Security>,
     token: [u8; 32],
     lane_idle: Duration,
     min_idle: usize,
@@ -351,7 +401,21 @@ impl ClientInner {
         let cfg = &self.cfg;
         let fut = async {
             let tcp = connect_tcp(&cfg.server, cfg.port, &cfg.dial).await?;
-            cfg.tls.connect(&cfg.server, tcp).await
+            io::Result::<LaneIo>::Ok(match &cfg.reality {
+                None => LaneIo::Tls(cfg.tls.connect(&cfg.server, tcp).await?),
+                Some(r) => {
+                    #[cfg(unix)]
+                    let fd = {
+                        use std::os::fd::AsRawFd;
+                        tcp.as_raw_fd()
+                    };
+                    #[cfg(not(unix))]
+                    let fd = -1;
+                    let alpn: Vec<&str> = cfg.tlso.alpn.iter().map(|s| s.as_str()).collect();
+                    let s = proxy_xtls::connect(Box::new(tcp), &cfg.tlso.server_name, &alpn, &cfg.tlso, r).await?;
+                    LaneIo::Boxed(s, fd)
+                }
+            })
         };
         let mut tls = tokio::time::timeout(DIAL_TIMEOUT, fut)
             .await
@@ -891,20 +955,12 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     let server = o.req_str("server")?;
     let port = o.req_port("port")?;
     let psk = o.req_str("psk")?;
-    let reality = o.map("reality-opts")?;
-    if let Some(r) = reality {
-        let pk = r.req_str("public-key")?;
-        if !pk.is_empty() {
-            use base64::Engine;
-            let ok = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&pk).map(|b| b.len() == 32).unwrap_or(false);
-            if !ok {
-                return Err(opt_err("invalid REALITY public key"));
-            }
-            if o.string("client-fingerprint")?.is_empty() {
-                return Err(opt_err("miu: reality-opts needs client-fingerprint"));
-            }
-            return Err(opt_err("reality-opts: pending proxy-xtls integration"));
-        }
+    let reality = match o.map("reality-opts")? {
+        Some(r) => proxy_xtls::reality::RealityConfig::from_opts(&r)?,
+        None => None,
+    };
+    if reality.is_some() && o.string("client-fingerprint")?.is_empty() {
+        return Err(opt_err("miu: reality-opts needs client-fingerprint"));
     }
     let mut sni = o.string("sni")?;
     if sni.is_empty() {
@@ -922,6 +978,7 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         ..Default::default()
     };
     let tls = tlso.build()?;
+    let reality = reality.map(proxy_xtls::Security::Reality);
     let psk_t = psk.trim();
     if psk_t.len() < 16 {
         return Err(opt_err("miu: psk too short (need at least 16 characters)"));
@@ -934,6 +991,8 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         server: server.clone(),
         port,
         tls,
+        tlso,
+        reality,
         token,
         lane_idle: if idle <= 0 { DEFAULT_LANE_IDLE } else { Duration::from_secs(idle as u64) },
         min_idle: if min_idle <= 0 { DEFAULT_MIN_IDLE } else { min_idle as usize },

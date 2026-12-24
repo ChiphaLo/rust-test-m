@@ -5,6 +5,7 @@ pub mod conn;
 pub mod gorand;
 pub mod mux;
 pub mod table;
+pub mod tunnel;
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -308,9 +309,12 @@ struct Cfg {
     pmax: i64,
     pure_down: bool,
     disable_mask: bool,
-    mask_mode: String,
     path_root: String,
     mux_on: bool,
+    /// `multiplex: auto` (HTTP tunnel client reuse: no early handshake).
+    mux_auto: bool,
+    /// The HTTP tunnel (`http-mask-mode` stream/poll/auto/ws, mask enabled).
+    tunnel: Option<(tunnel::Mode, Arc<tunnel::Target>)>,
 }
 
 pub struct Sudoku {
@@ -322,18 +326,152 @@ pub struct Sudoku {
     mux: Option<mux::MuxDialer>,
 }
 
-type Stream = SudokuStream<tokio::net::TcpStream>;
+type Stream = SudokuStream<BoxStream>;
+
+/// In-memory conn for the early handshake (`earlyMemoryConn`).
+struct MemIo {
+    r: bytes::Bytes,
+    w: Vec<u8>,
+}
+
+impl AsyncRead for MemIo {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, _cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<io::Result<()>> {
+        let n = self.r.len().min(buf.remaining());
+        buf.put_slice(&self.r[..n]);
+        bytes::Buf::advance(&mut self.r, n);
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for MemIo {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, _cx: &mut std::task::Context<'_>, b: &[u8]) -> std::task::Poll<io::Result<usize>> {
+        self.w.extend_from_slice(b);
+        std::task::Poll::Ready(Ok(b.len()))
+    }
+    fn poll_flush(self: std::pin::Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(self: std::pin::Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
 
 impl Sudoku {
-    /// `dialAndHandshake` + `ClientHandshake`.
-    async fn dial_and_handshake(&self) -> io::Result<Stream> {
+    /// `pickClientTable`.
+    fn pick_table(&self) -> (Arc<Table>, Option<u32>) {
         let cfg = &*self.cfg;
-        let tunnel = !cfg.disable_mask && !matches!(cfg.mask_mode.as_str(), "" | "legacy");
-        if tunnel {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!("sudoku http-mask-mode {:?} is not supported by this build", cfg.mask_mode),
-            ));
+        if cfg.tables.len() == 1 {
+            (cfg.tables[0].clone(), None)
+        } else {
+            let idx = rand::random::<u8>() as usize % cfg.tables.len();
+            (cfg.tables[idx].clone(), Some(cfg.tables[idx].hint))
+        }
+    }
+
+    /// The KIP client hello: (secret, nonce, payload).
+    fn client_hello(&self, hint: Option<u32>) -> (x25519_dalek::EphemeralSecret, [u8; 16], Vec<u8>) {
+        let secret = x25519_dalek::EphemeralSecret::random_from_rng(rand::rngs::OsRng);
+        let public = x25519_dalek::PublicKey::from(&secret);
+        let nonce: [u8; 16] = rand::random();
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let mut hello = Vec::with_capacity(72);
+        hello.extend_from_slice(&ts.to_be_bytes());
+        hello.extend_from_slice(&user_hash(&self.cfg.key));
+        hello.extend_from_slice(&nonce);
+        hello.extend_from_slice(public.as_bytes());
+        hello.extend_from_slice(&KIP_FEAT_ALL.to_be_bytes());
+        if let Some(h) = hint {
+            hello.extend_from_slice(&h.to_be_bytes());
+        }
+        (secret, nonce, hello)
+    }
+
+    /// Server hello check + session keys (`DecodeKIPServerHelloPayload`, ECDH, HKDF).
+    fn finish_hello(
+        &self,
+        t: u8,
+        p: &[u8],
+        nonce: &[u8; 16],
+        secret: x25519_dalek::EphemeralSecret,
+        early: bool,
+    ) -> io::Result<([u8; 32], [u8; 32])> {
+        let pre = if early { "early " } else { "" };
+        let bad = |m: String| io::Error::new(io::ErrorKind::InvalidData, m);
+        if t != KIP_SERVER_HELLO {
+            return Err(bad(format!("unexpected {pre}handshake message: {t}")));
+        }
+        if p.len() != 52 {
+            return Err(bad(format!("decode {pre}server hello failed: kip protocol error: server hello bad len: {}", p.len())));
+        }
+        if p[..16] != nonce[..] {
+            return Err(bad(format!("{pre}handshake nonce mismatch")));
+        }
+        let spub: [u8; 32] = p[16..48].try_into().unwrap();
+        let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from(spub));
+        if !shared.was_contributory() {
+            return Err(bad("ecdh failed: ecdh: bad X25519 remote ECDH input: low order point".into()));
+        }
+        Ok(session_bases(&self.cfg.seed, shared.as_bytes(), nonce))
+    }
+
+    /// `ClientHandshake` over an established raw conn.
+    async fn handshake_over(&self, io: BoxStream) -> io::Result<Stream> {
+        let cfg = &*self.cfg;
+        let (table, hint) = self.pick_table();
+        let (c2s, s2c) = psk_bases(&cfg.seed);
+        let mut s = SudokuStream::new(io, &table, cfg.pmin, cfg.pmax, cfg.pure_down, cfg.method, &c2s, &s2c);
+        let (secret, nonce, hello) = self.client_hello(hint);
+        write_kip(&mut s, KIP_CLIENT_HELLO, &hello)
+            .await
+            .map_err(|e| io::Error::new(e.kind(), format!("write client hello failed: {e}")))?;
+        let (t, p) =
+            read_kip(&mut s).await.map_err(|e| io::Error::new(e.kind(), format!("read server hello failed: {e}")))?;
+        let (sc2s, ss2c) = self.finish_hello(t, &p, &nonce, secret, false)?;
+        s.rekey(&sc2s, &ss2c);
+        Ok(s)
+    }
+
+    /// The HTTP tunnel path of `dialAndHandshake`: the early handshake rides
+    /// in the session authorization (one-shot tunnels), or the ordinary
+    /// handshake runs over the tunnel (`multiplex: auto`, and when the server
+    /// answers no early payload).
+    async fn dial_tunnel(&self, mode: tunnel::Mode, target: &Arc<tunnel::Target>) -> io::Result<(Stream, Option<Arc<tunnel::Ready>>)> {
+        let cfg = &*self.cfg;
+        if cfg.mux_auto && mode != tunnel::Mode::Ws {
+            let (c, r) = tunnel::dial(target.clone(), mode, &cfg.seed, None).await?;
+            return Ok((self.handshake_over(c).await?, r));
+        }
+        // NewEarlyClientState
+        let (table, hint) = self.pick_table();
+        let (secret, nonce, hello) = self.client_hello(hint);
+        let (c2s, s2c) = psk_bases(&cfg.seed);
+        let mut mem = SudokuStream::new(MemIo { r: bytes::Bytes::new(), w: Vec::new() }, &table, cfg.pmin, cfg.pmax, cfg.pure_down, cfg.method, &c2s, &s2c);
+        write_kip(&mut mem, KIP_CLIENT_HELLO, &hello)
+            .await
+            .map_err(|e| io::Error::new(e.kind(), format!("write early client hello failed: {e}")))?;
+        let mut early = tunnel::Early { request: std::mem::take(&mut mem.get_mut().w), response: None };
+        let (conn, ready) = tunnel::dial(target.clone(), mode, &cfg.seed, Some(&mut early)).await?;
+        let Some(resp) = early.response else {
+            return Ok((self.handshake_over(conn).await?, ready));
+        };
+        // ProcessResponse
+        let mut mem = SudokuStream::new(MemIo { r: bytes::Bytes::from(resp), w: Vec::new() }, &table, cfg.pmin, cfg.pmax, cfg.pure_down, cfg.method, &c2s, &s2c);
+        let (t, p) = read_kip(&mut mem)
+            .await
+            .map_err(|e| io::Error::new(e.kind(), format!("read early server hello failed: {e}")))?;
+        let (sc2s, ss2c) = self.finish_hello(t, &p, &nonce, secret, true)?;
+        // WrapConn: a fresh obfuscation layer with the session keys
+        Ok((SudokuStream::new(conn, &table, cfg.pmin, cfg.pmax, cfg.pure_down, cfg.method, &sc2s, &ss2c), ready))
+    }
+
+    /// `dialAndHandshake` + `ClientHandshake`.
+    async fn dial_and_handshake(&self) -> io::Result<(Stream, Option<Arc<tunnel::Ready>>)> {
+        let cfg = &*self.cfg;
+        if let Some((mode, target)) = &cfg.tunnel {
+            return self
+                .dial_tunnel(*mode, target)
+                .await
+                .map_err(|e| io::Error::new(e.kind(), format!("{} connect error: {e}", self.info.addr)));
         }
         let mut tcp = connect_tcp(&self.server, self.port, &self.dial)
             .await
@@ -344,52 +482,7 @@ impl Sudoku {
                 .await
                 .map_err(|e| io::Error::new(e.kind(), format!("write http mask failed: {e}")))?;
         }
-        let (table, hint) = if cfg.tables.len() == 1 {
-            (cfg.tables[0].clone(), None)
-        } else {
-            let idx = rand::random::<u8>() as usize % cfg.tables.len();
-            (cfg.tables[idx].clone(), Some(cfg.tables[idx].hint))
-        };
-        let (c2s, s2c) = psk_bases(&cfg.seed);
-        let mut s = SudokuStream::new(tcp, &table, cfg.pmin, cfg.pmax, cfg.pure_down, cfg.method, &c2s, &s2c);
-
-        // kipHandshakeClient
-        let secret = x25519_dalek::EphemeralSecret::random_from_rng(rand::rngs::OsRng);
-        let public = x25519_dalek::PublicKey::from(&secret);
-        let nonce: [u8; 16] = rand::random();
-        let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let mut hello = Vec::with_capacity(72);
-        hello.extend_from_slice(&ts.to_be_bytes());
-        hello.extend_from_slice(&user_hash(&cfg.key));
-        hello.extend_from_slice(&nonce);
-        hello.extend_from_slice(public.as_bytes());
-        hello.extend_from_slice(&KIP_FEAT_ALL.to_be_bytes());
-        if let Some(h) = hint {
-            hello.extend_from_slice(&h.to_be_bytes());
-        }
-        write_kip(&mut s, KIP_CLIENT_HELLO, &hello)
-            .await
-            .map_err(|e| io::Error::new(e.kind(), format!("write client hello failed: {e}")))?;
-        let (t, p) =
-            read_kip(&mut s).await.map_err(|e| io::Error::new(e.kind(), format!("read server hello failed: {e}")))?;
-        let bad = |m: String| io::Error::new(io::ErrorKind::InvalidData, m);
-        if t != KIP_SERVER_HELLO {
-            return Err(bad(format!("unexpected handshake message: {t}")));
-        }
-        if p.len() != 52 {
-            return Err(bad(format!("decode server hello failed: kip protocol error: server hello bad len: {}", p.len())));
-        }
-        if p[..16] != nonce {
-            return Err(bad("handshake nonce mismatch".into()));
-        }
-        let spub: [u8; 32] = p[16..48].try_into().unwrap();
-        let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from(spub));
-        if !shared.was_contributory() {
-            return Err(bad("ecdh failed: ecdh: bad X25519 remote ECDH input: low order point".into()));
-        }
-        let (sc2s, ss2c) = session_bases(&cfg.seed, shared.as_bytes(), &nonce);
-        s.rekey(&sc2s, &ss2c);
-        Ok(s)
+        Ok((self.handshake_over(Box::new(tcp)).await?, None))
     }
 }
 
@@ -404,10 +497,16 @@ impl Outbound for Sudoku {
             let st = m
                 .dial(
                     || async {
-                        let mut c = self.dial_and_handshake().await?;
+                        let (mut c, ready) = self.dial_and_handshake().await?;
                         write_kip(&mut c, KIP_START_MUX, &[])
                             .await
                             .map_err(|e| io::Error::new(e.kind(), format!("write mux start failed: {e}")))?;
+                        if let Some(r) = ready {
+                            tokio::time::timeout(std::time::Duration::from_secs(30), r.wait())
+                                .await
+                                .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "warm mux tunnel failed: context deadline exceeded"))?
+                                .map_err(|e| io::Error::new(e.kind(), format!("warm mux tunnel failed: {e}")))?;
+                        }
                         Ok(Box::new(c) as BoxStream)
                     },
                     addr,
@@ -415,7 +514,7 @@ impl Outbound for Sudoku {
                 .await?;
             return Ok(Box::new(st));
         }
-        let mut c = self.dial_and_handshake().await?;
+        let (mut c, _) = self.dial_and_handshake().await?;
         write_kip(&mut c, KIP_OPEN_TCP, &addr)
             .await
             .map_err(|e| io::Error::new(e.kind(), format!("send target address failed: {e}")))?;
@@ -423,7 +522,7 @@ impl Outbound for Sudoku {
     }
     async fn dial_udp(&self, dst: &Address) -> io::Result<BoxDatagram> {
         resolve_udp(dst, &self.dial).await?;
-        let mut c = self.dial_and_handshake().await?;
+        let (mut c, _) = self.dial_and_handshake().await?;
         write_kip(&mut c, KIP_START_UOT, &[])
             .await
             .map_err(|e| io::Error::new(e.kind(), format!("start uot failed: {e}")))?;
@@ -588,6 +687,8 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     if mask_mode.is_empty() {
         mask_mode = "legacy".into();
     }
+    let mut mask_tls = o.flag("http-mask-tls")?;
+    let mut mask_host = o.string("http-mask-host")?;
     let mut path_root = o.string("path-root")?.trim().to_string();
     let mut multiplex = "off".to_string();
     let m = o.string("multiplex")?;
@@ -604,8 +705,8 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         if !md.is_empty() {
             mask_mode = md;
         }
-        let _ = hm.flag("tls")?;
-        let _ = hm.string("host")?;
+        mask_tls = hm.flag("tls")?;
+        mask_host = hm.string("host")?;
         let pr = hm.string("path-root")?;
         if !pr.trim().is_empty() {
             path_root = pr.trim().to_string();
@@ -615,8 +716,6 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
             multiplex = mx.trim().to_string();
         }
     }
-    let _ = o.flag("http-mask-tls")?;
-    let _ = o.string("http-mask-host")?;
     let seed = client_aead_seed(&key);
     let tables = table::client_tables(&seed, &table_type, &o.string("custom-table")?, &o.str_list("custom-tables")?)
         .map_err(|e| opt_err(format!("build table(s) failed: {e}")))?;
@@ -629,8 +728,18 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         return Err(opt_err("key cannot be empty"));
     }
     validate(&method, pmin, pmax, &mask_mode, &path_root, &multiplex).map_err(opt_err)?;
-    let mux_on = normalize_mux(&multiplex).unwrap_or("off") == "on";
+    let mux_mode = normalize_mux(&multiplex).unwrap_or("off");
+    let mux_on = mux_mode == "on";
     let port = port as u16;
+    let dial = DialOpts::from_opts(o)?;
+    let tunnel = match tunnel::Mode::parse(&mask_mode) {
+        Some(m) if !disable_mask => {
+            let t = tunnel::Target::new(&server, port, mask_tls, mask_host.trim(), &path_root, dial.clone(), m == tunnel::Mode::Ws)
+                .map_err(|e| opt_err(e.to_string()))?;
+            Some((m, Arc::new(t)))
+        }
+        _ => None,
+    };
     let mut inf = info(o, "Sudoku", &server, port)?;
     inf.udp = true;
     let cfg = Cfg {
@@ -643,13 +752,14 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         pmax,
         pure_down,
         disable_mask,
-        mask_mode: mask_mode.trim().to_ascii_lowercase(),
         path_root,
         mux_on,
+        mux_auto: mux_mode == "auto",
+        tunnel,
     };
     Ok(Arc::new(Sudoku {
         info: inf,
-        dial: DialOpts::from_opts(o)?,
+        dial,
         server,
         port,
         mux: if cfg.mux_on { Some(mux::MuxDialer::new()) } else { None },

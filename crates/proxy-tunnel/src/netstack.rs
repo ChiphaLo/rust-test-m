@@ -45,6 +45,8 @@ pub trait PacketSink: Send + Sync + 'static {
     /// `buf` is `headroom + pkt_len + tailroom` bytes long with the IP packet
     /// at `buf[headroom..headroom + pkt_len]`; the sink may modify it freely.
     fn send(&self, buf: &mut [u8], pkt_len: usize);
+    /// Called after each pass of the stack: sends what [`send`](Self::send) queued.
+    fn flush(&self) {}
 }
 
 /// TCP congestion control of the stack's sockets.
@@ -313,6 +315,7 @@ impl Stack {
                 break;
             }
         }
+        dev.tx.sink.flush();
         g.reap(t);
         let at = match g.iface.poll_at(t, &g.sockets) {
             Some(at) => at.total_millis().max(0) as u64,
@@ -327,7 +330,7 @@ impl Stack {
     fn alloc_port(g: &mut Inner) -> u16 {
         loop {
             let p = g.next_port;
-            g.next_port = if g.next_port >= 65535 { 49152 } else { g.next_port + 1 };
+            g.next_port = if g.next_port == 65535 { 49152 } else { g.next_port + 1 };
             if !g.ports.contains(&p) {
                 g.ports.insert(p);
                 return p;

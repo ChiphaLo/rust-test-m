@@ -18,7 +18,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use crate::aead_stream::{AeadConfig, AeadStream, Kdf, LEGACY_MAX_PAYLOAD};
 use crate::crypto::AeadKind;
 use crate::obfs::{HttpObfs, TlsObfs};
-use crate::plugin::{parse_jls_opts, parse_restls_opts, parse_shadow_tls_opts};
+use crate::plugin::{parse_xtls_plugin, XtlsLayer};
 use crate::snell_v4::V4Stream;
 
 const CMD_CONNECT: u8 = 1;
@@ -32,6 +32,7 @@ enum Obfs {
     None,
     Http { host: String, port: String },
     Tls { host: String },
+    Xtls(XtlsLayer),
 }
 
 /// The framed (encrypted) layer: v1-v3 AEAD chunks or v4 frames.
@@ -262,20 +263,10 @@ pub fn parse_snell(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         "tls" => Obfs::Tls { host },
         "http" => Obfs::Http { host, port: port.to_string() },
         "" => Obfs::None,
-        "shadow-tls" => {
-            parse_shadow_tls_opts(oo, present, &client_fingerprint)
-                .map_err(|e| OptError(format!("snell {addr} initialize shadow-tls-plugin error: {e}")))?;
-            return Err(OptError("shadow-tls plugin: pending proxy-xtls integration".into()));
-        }
-        "restls" => {
-            parse_restls_opts(oo, present, &client_fingerprint)
-                .map_err(|e| OptError(format!("snell {addr} initialize restls-plugin error: {e}")))?;
-            return Err(OptError("restls plugin: pending proxy-xtls integration".into()));
-        }
-        "jls" => {
-            parse_jls_opts(oo, present, &client_fingerprint)
-                .map_err(|e| OptError(format!("snell {addr} initialize jls-plugin error: {e}")))?;
-            return Err(OptError("jls plugin: pending proxy-xtls integration".into()));
+        m @ ("shadow-tls" | "restls" | "jls") => {
+            let l = parse_xtls_plugin(m, oo, present, &client_fingerprint)
+                .map_err(|e| OptError(format!("snell {addr} initialize {m}-plugin error: {e}")))?;
+            Obfs::Xtls(l)
         }
         m => return Err(OptError(format!("snell {addr} obfs mode error: {m}"))),
     };
@@ -347,6 +338,8 @@ impl Snell {
             Obfs::None => s,
             Obfs::Http { host, port } => Box::new(HttpObfs::new(s, host, port)),
             Obfs::Tls { host } => Box::new(TlsObfs::new(s, host)),
+            // mihomo returns these errors unwrapped from StreamConnContext
+            Obfs::Xtls(l) => proxy_xtls::connect(s, "", &[], &l.tls, &l.security).await?,
         };
         Ok(match &self.aead {
             Some(cfg) => Framed::Aead(AeadStream::new(s, cfg.clone(), header)),

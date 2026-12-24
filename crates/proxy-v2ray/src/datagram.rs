@@ -13,7 +13,7 @@ use proxy_core::{Address, BoxStream, Datagram};
 
 /// sing-vmess `ErrUDPRemoteAddrMismatch`
 pub fn mismatch() -> io::Error {
-    io::Error::new(io::ErrorKind::Other, "udp packet dropped due to mismatched remote address")
+    io::Error::other("udp packet dropped due to mismatched remote address")
 }
 
 /// VMess / XUDP address: port | atyp (1 v4, 2 domain, 3 v6) | addr.
@@ -276,7 +276,7 @@ impl Datagram for StreamDatagram {
             (Framing::LenPrefixed, Reader::Buffered(r)) => {
                 let l = r.read_u16().await? as usize;
                 if out.len() < l {
-                    return Err(io::Error::new(io::ErrorKind::Other, "short buffer"));
+                    return Err(io::Error::other("short buffer"));
                 }
                 read_exact(r, &mut out[..l]).await?;
                 Ok((l, self.target.clone()))

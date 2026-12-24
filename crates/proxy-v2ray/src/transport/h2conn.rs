@@ -20,7 +20,7 @@ pub fn h2err(e: h2::Error) -> io::Error {
     if e.is_io() {
         e.into_io().unwrap()
     } else {
-        io::Error::new(io::ErrorKind::Other, e.to_string())
+        io::Error::other(e.to_string())
     }
 }
 
@@ -131,7 +131,7 @@ impl H2Pipe {
                             let reason = r.status().canonical_reason().unwrap_or("");
                             let msg = format!("{m}: {st} {reason}");
                             self.resp = Resp::Failed(msg.clone());
-                            return Poll::Ready(Err(io::Error::new(io::ErrorKind::Other, msg)));
+                            return Poll::Ready(Err(io::Error::other(msg)));
                         }
                         self.resp = Resp::Body(r.into_body());
                     }
@@ -141,7 +141,7 @@ impl H2Pipe {
                         return Poll::Ready(Err(h2err(e)));
                     }
                 },
-                Resp::Failed(m) => return Poll::Ready(Err(io::Error::new(io::ErrorKind::Other, m.clone()))),
+                Resp::Failed(m) => return Poll::Ready(Err(io::Error::other(m.clone()))),
                 _ => return Poll::Ready(Ok(())),
             }
         }

@@ -133,3 +133,74 @@ async fn miu_throughput() {
     let p = client(port, "").replace("name: u", "name: p");
     compare_throughput("miu", &ob, &p, 512 << 20).await;
 }
+
+/// Miu lanes over REALITY (`reality-opts` + `client-fingerprint`) against
+/// tests/miurealityserver (binary /home/claude/bin/miurealityserver or
+/// $MIUREALITYSERVER), with a local HTTPS listener as the handshake dest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn miu_reality() {
+    use base64::Engine;
+    let b64 = |b: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
+    let sk: [u8; 32] = rand::random();
+    let pk = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(sk));
+    let (c, k) = cert();
+    let dport = free_port();
+    let _dest = Server::start(
+        &format!("listeners:\n  - {{name: dest, type: http, listen: 127.0.0.1, port: {dport}, certificate: {c}, private-key: {k}}}"),
+        Some(dport),
+    );
+    let bin = std::env::var("MIUREALITYSERVER").unwrap_or_else(|_| "/home/claude/bin/miurealityserver".into());
+    let port = free_port();
+    let logf = format!("/tmp/proxy-newproto-miu-{}-{port}.log", std::process::id());
+    let child = Command::new(bin)
+        .args(["-listen", &format!("127.0.0.1:{port}"), "-psk", PSK, "-dest", &format!("127.0.0.1:{dport}")])
+        .args(["-private-key", &b64(&sk), "-sni", "example.com", "-short-id", "0123abcd"])
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&logf).unwrap())
+        .spawn()
+        .expect("miurealityserver");
+    let srv = Miu(child, logf);
+    let t = Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(t.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let echo = tcp_echo().await;
+    let uecho = udp_echo().await;
+    let node = |pkey: &str, fp: &str| {
+        format!(
+            "{{name: u, type: miu, server: 127.0.0.1, port: {port}, psk: {PSK}, servername: example.com, udp: true, client-fingerprint: {fp}, reality-opts: {{public-key: {pkey}, short-id: 0123abcd}}}}"
+        )
+    };
+    for fp in ["chrome", "firefox"] {
+        let ob = outbound(&node(&b64(pk.as_bytes()), fp));
+        check_tcp(&ob, echo, 1 << 20).await;
+        for _ in 0..3 {
+            check_tcp(&ob, echo, 5000).await;
+        }
+        let mut hs = Vec::new();
+        for _ in 0..4 {
+            let ob = ob.clone();
+            hs.push(tokio::spawn(async move { check_tcp(&ob, echo, 100_000).await }));
+        }
+        for h in hs {
+            h.await.unwrap();
+        }
+        check_udp(&ob, uecho).await;
+        println!("miu reality ok: {fp}");
+    }
+    // a wrong public key: REALITY forwards to the dest, whose certificate does not verify
+    let other = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(rand::random::<[u8; 32]>()));
+    let bad = outbound(&node(&b64(other.as_bytes()), "chrome"));
+    let r = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut s = bad.dial_tcp(&local(echo)).await?;
+        s.write_all(b"x").await?;
+        let mut b = [0u8; 1];
+        s.read_exact(&mut b).await?;
+        Ok::<_, std::io::Error>(())
+    })
+    .await;
+    assert!(!matches!(r, Ok(Ok(()))));
+    assert!(srv.log().contains("ACCEPT"), "{}", srv.log());
+}

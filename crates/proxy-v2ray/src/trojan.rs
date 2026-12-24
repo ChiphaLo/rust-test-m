@@ -51,8 +51,7 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     let udp = o.flag("udp")?;
     let network = o.string("network")?;
     crate::ech::parse(o)?;
-    // trojan always runs TLS; reality/shadow-tls/restls/jls need proxy-xtls
-    crate::common::check_security(o, true, false)?;
+    let security = crate::common::security(o, true, false)?;
     let sso = o.map_or_empty("ss-opts")?;
     let ss = if sso.flag("enabled")? {
         let pw = sso.string("password")?;
@@ -67,7 +66,7 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     } else {
         None
     };
-    let st = StackOptions::parse(o, &server, port, true, Proto::Trojan)?;
+    let st = StackOptions::parse(o, &server, port, true, Proto::Trojan, security)?;
     let transport = st.build(&network)?;
     Ok(Arc::new(Trojan {
         info: OutboundInfo { name, addr: st.addr(), kind: "Trojan", udp },

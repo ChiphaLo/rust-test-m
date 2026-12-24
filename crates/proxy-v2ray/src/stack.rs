@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use proxy_core::tls::TlsOptions;
-use proxy_core::{DialOpts, OptError, OptResult, Opts};
+use proxy_core::{DialOpts, OptResult, Opts};
 
 use crate::common::{GrpcOptions, H2Options, HttpOptions, WsOptions};
 use crate::transport::gun::{GunClient, GunConfig};
@@ -35,10 +35,16 @@ pub struct StackOptions {
     pub h2: H2Options,
     pub grpc: GrpcOptions,
     pub dialer: Arc<ServerDialer>,
+    /// REALITY / ShadowTLS / Restls / JLS (proxy-xtls)
+    pub security: Arc<proxy_xtls::Security>,
+    /// `mkcp-opts` (vmess)
+    pub mkcp: crate::transport::mkcp::Config,
+    /// `mekya-opts` (vmess)
+    pub mekya: crate::transport::mekya::Config,
 }
 
 impl StackOptions {
-    pub fn parse(o: &Opts<'_>, server: &str, port: u16, tls: bool, proto: Proto) -> OptResult<StackOptions> {
+    pub fn parse(o: &Opts<'_>, server: &str, port: u16, tls: bool, proto: Proto, security: Arc<proxy_xtls::Security>) -> OptResult<StackOptions> {
         let sni_key = if proto == Proto::Trojan { "sni" } else { "servername" };
         let mut base = TlsOptions::from_opts(o, sni_key)?;
         let alpn = if o.get("alpn").is_some() { Some(o.str_list("alpn")?) } else { None };
@@ -52,7 +58,9 @@ impl StackOptions {
         let h2 = H2Options::parse(o)?;
         let grpc = GrpcOptions::parse(o)?;
         let dialer = Arc::new(ServerDialer { server: server.to_string(), port, opts: DialOpts::from_opts(o)? });
-        Ok(StackOptions { proto, server: server.to_string(), port, tls, base, sni, alpn, ws, http, h2, grpc, dialer })
+        let mkcp = crate::transport::mkcp::Config::parse(&o.map_or_empty("mkcp-opts")?)?;
+        let mekya = crate::transport::mekya::Config::parse(&o.map_or_empty("mekya-opts")?)?;
+        Ok(StackOptions { proto, server: server.to_string(), port, tls, base, sni, alpn, ws, http, h2, grpc, dialer, security, mkcp, mekya })
     }
 
     pub fn addr(&self) -> String {
@@ -66,7 +74,24 @@ impl StackOptions {
         }
         let host = if self.sni.is_empty() { self.server.clone() } else { self.sni.clone() };
         let alpn = if h2 { vec!["h2".to_string()] } else { self.alpn.clone().unwrap_or_default() };
-        Some(TlsLayer::new(&self.base, &host, alpn))
+        Some(self.full(&host, alpn))
+    }
+
+    /// A TLS layer with every security mode (`StreamTLSConn` with the
+    /// node's ShadowTLS / Restls / JLS / REALITY config).
+    pub fn full(&self, host: &str, alpn: Vec<String>) -> TlsLayer {
+        TlsLayer::with_security(&self.base, host, alpn, self.security.clone())
+    }
+
+    /// The ws transports: ShadowTLS / Restls / JLS run below the websocket
+    /// with ALPN http/1.1; otherwise (REALITY included) plain TLS.
+    fn ws_tls(&self, host: &str, plain_alpn: Vec<String>) -> TlsLayer {
+        match &*self.security {
+            proxy_xtls::Security::ShadowTls(_) | proxy_xtls::Security::Restls(_) | proxy_xtls::Security::Jls(_) => {
+                self.full(host, vec!["http/1.1".into()])
+            }
+            _ => TlsLayer::new(&self.base, host, plain_alpn),
+        }
     }
 
     fn trojan_tls(&self, default_alpn: &[&str]) -> TlsLayer {
@@ -74,7 +99,7 @@ impl StackOptions {
             Some(a) => a.clone(),
             None => default_alpn.iter().map(|s| s.to_string()).collect(),
         };
-        TlsLayer::new(&self.base, &self.sni, alpn)
+        self.full(&self.sni, alpn)
     }
 
     pub fn build(&self, network: &str) -> OptResult<Transport> {
@@ -83,10 +108,11 @@ impl StackOptions {
             (Proto::Trojan, "ws") => {
                 let mut cfg = WsConfig::new(&self.sni, &self.ws);
                 cfg.random_host = false;
-                (Network::Ws(Arc::new(cfg)), Some(self.trojan_tls(&["http/1.1"])))
+                let alpn = self.alpn.clone().unwrap_or_else(|| vec!["http/1.1".into()]);
+                (Network::Ws(Arc::new(cfg)), Some(self.ws_tls(&self.sni, alpn)))
             }
             (Proto::Trojan, "grpc") => {
-                let tls = TlsLayer::new(&self.base, &self.sni, vec!["h2".into()]);
+                let tls = self.full(&self.sni, vec!["h2".into()]);
                 let cfg = GunConfig {
                     service_name: self.grpc.service_name.clone(),
                     user_agent: self.grpc.user_agent.clone(),
@@ -107,7 +133,7 @@ impl StackOptions {
                     } else {
                         self.server.clone()
                     };
-                    Some(TlsLayer::new(&self.base, &host, vec!["http/1.1".into()]))
+                    Some(self.ws_tls(&host, vec!["http/1.1".into()]))
                 } else {
                     cfg.random_host = self.proto == Proto::Vless;
                     None
@@ -133,7 +159,7 @@ impl StackOptions {
             (_, "grpc") => {
                 let tls = if self.tls {
                     let host = if self.sni.is_empty() { self.server.clone() } else { self.sni.clone() };
-                    Some(TlsLayer::new(&self.base, &host, vec!["h2".into()]))
+                    Some(self.full(&host, vec!["h2".into()]))
                 } else {
                     None
                 };
@@ -146,8 +172,24 @@ impl StackOptions {
                 let g = GunClient::new(dialer.clone(), tls, cfg, self.grpc.max_connections, self.grpc.min_streams, self.grpc.max_streams);
                 (Network::Grpc(Arc::new(g)), None)
             }
-            (Proto::Vmess, "mkcp" | "kcp" | "mekya") => {
-                return Err(OptError(format!("vmess network {network}: not supported by this build")));
+            (Proto::Vmess, "mkcp" | "kcp") => (Network::Kcp(Arc::new(self.mkcp.clone())), self.v2_tls(false)),
+            (Proto::Vmess, "mekya") => {
+                let mut cfg = self.mekya.clone();
+                if cfg.url.is_empty() {
+                    cfg.url = format!("https://{}", self.addr());
+                }
+                let alpn = match &self.alpn {
+                    Some(a) if !a.is_empty() => a.clone(),
+                    _ => vec!["h2".into(), "http/1.1".into()],
+                };
+                let tls = if self.tls {
+                    let host = if self.sni.is_empty() { self.server.clone() } else { self.sni.clone() };
+                    Some(self.full(&host, alpn))
+                } else {
+                    None
+                };
+                let m = crate::transport::mekya::MekyaClient::new(cfg, dialer.clone(), tls)?;
+                (Network::Mekya(Arc::new(m)), None)
             }
             _ => (Network::Tcp, self.v2_tls(false)),
         };

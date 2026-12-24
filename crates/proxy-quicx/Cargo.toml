@@ -27,4 +27,3 @@ ring.workspace = true
 hex.workspace = true
 parking_lot.workspace = true
 socket2.workspace = true
-smoltcp = { version = "0.12", default-features = false, features = ["std", "log", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-udp", "async", "socket-tcp-cubic", "socket-tcp-reno"] }

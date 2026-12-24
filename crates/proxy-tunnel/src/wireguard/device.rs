@@ -162,6 +162,7 @@ struct Peer {
     reserved: [u8; 3],
     allowed: Vec<Prefix>,
     sock: Arc<UdpSocket>,
+    batch: Mutex<crate::udpbatch::UdpBatch>,
     st: Mutex<PeerState>,
     udp_window: AtomicU32,
     /// Notified when a session is established or the handshake gives up.
@@ -256,11 +257,34 @@ impl Core {
     }
 
     // ----------------------------------------------------------- send
-    fn send_raw(&self, peer: &Peer, data: &mut [u8]) {
+    fn prep(&self, peer: &Peer, data: &mut [u8]) -> Option<SocketAddr> {
         if self.parse_reserved && data.len() > 3 {
             data[1..4].copy_from_slice(&peer.reserved);
         }
-        let ep = if self.connected { None } else { Some(*peer.endpoint.lock()) };
+        if self.connected {
+            None
+        } else {
+            Some(*peer.endpoint.lock())
+        }
+    }
+
+    /// Queues a datagram of the stack's pass (sent by [`Core::flush`]).
+    fn queue_raw(&self, peer: &Peer, data: &mut [u8]) {
+        let ep = self.prep(peer, data);
+        peer.batch.lock().push(&peer.sock, data, ep);
+    }
+
+    fn flush(&self) {
+        for p in &self.peers {
+            let mut b = p.batch.lock();
+            if !b.is_empty() {
+                b.flush(&p.sock);
+            }
+        }
+    }
+
+    fn send_raw(&self, peer: &Peer, data: &mut [u8]) {
+        let ep = self.prep(peer, data);
         // Send with the socket's fd directly: tokio's try_send consults cached
         // readiness and fails spuriously on a fresh socket.
         let mut tries = 0;
@@ -295,7 +319,7 @@ impl Core {
 
     /// Encrypts the IP packet at `buf[head..head+len]` (with head/tail room)
     /// for `peer` with `kp` and sends it.
-    fn seal_send(&self, peer: &Peer, kp: &Keypair, nonce: u64, buf: &mut [u8], head: usize, len: usize) {
+    fn seal_send(&self, peer: &Peer, kp: &Keypair, nonce: u64, buf: &mut [u8], head: usize, len: usize, batched: bool) {
         let pad = match &self.awg {
             Some(a) => a.content_padding(len, self.mtu, peer.udp_window.load(Ordering::Relaxed)),
             None => calc_padding(len, self.mtu),
@@ -328,7 +352,11 @@ impl Core {
             a.finish_transport(&mut buf[start..end]);
             a.count_sent(1);
         }
-        self.send_raw(peer, &mut buf[start..end]);
+        if batched {
+            self.queue_raw(peer, &mut buf[start..end]);
+        } else {
+            self.send_raw(peer, &mut buf[start..end]);
+        }
     }
 
     /// Sends an IP packet produced by the stack (`buf` has head/tail room).
@@ -368,7 +396,7 @@ impl Core {
             self.send_staged(peer);
             return;
         }
-        self.seal_send(peer, &kp, nonce, buf, head, len);
+        self.seal_send(peer, &kp, nonce, buf, head, len, true);
         self.keep_key_fresh_sending(peer, &kp, nonce);
     }
 
@@ -426,7 +454,7 @@ impl Core {
             buf.clear();
             buf.resize(head + p.len() + tail, 0);
             buf[head..head + p.len()].copy_from_slice(&p);
-            self.seal_send(peer, &kp, nonce, &mut buf, head, p.len());
+            self.seal_send(peer, &kp, nonce, &mut buf, head, p.len(), false);
             last = nonce;
         }
         self.keep_key_fresh_sending(peer, &kp, last);
@@ -831,7 +859,7 @@ fn dst_ip(pkt: &[u8]) -> Option<IpAddr> {
 }
 
 #[cfg(unix)]
-fn sys_send(sock: &UdpSocket, data: &[u8], to: Option<SocketAddr>) -> io::Result<usize> {
+pub(crate) fn sys_send(sock: &UdpSocket, data: &[u8], to: Option<SocketAddr>) -> io::Result<usize> {
     use std::os::fd::AsRawFd;
     let fd = sock.as_raw_fd();
     let r = unsafe {
@@ -851,14 +879,14 @@ fn sys_send(sock: &UdpSocket, data: &[u8], to: Option<SocketAddr>) -> io::Result
 }
 
 #[cfg(not(unix))]
-fn sys_send(sock: &UdpSocket, data: &[u8], to: Option<SocketAddr>) -> io::Result<usize> {
+pub(crate) fn sys_send(sock: &UdpSocket, data: &[u8], to: Option<SocketAddr>) -> io::Result<usize> {
     match to {
         None => sock.try_send(data),
         Some(sa) => sock.try_send_to(data, sa),
     }
 }
 
-fn wait_writable(sock: &UdpSocket, d: Duration) {
+pub(crate) fn wait_writable(sock: &UdpSocket, d: Duration) {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
@@ -886,6 +914,9 @@ impl PacketSink for Sink {
     fn send(&self, buf: &mut [u8], pkt_len: usize) {
         let head = self.0.headroom();
         self.0.send_ip(buf, head, pkt_len);
+    }
+    fn flush(&self) {
+        self.0.flush();
     }
 }
 
@@ -924,6 +955,7 @@ impl Device {
                 reserved: pc.reserved.unwrap_or(cfg.reserved),
                 allowed: pc.allowed,
                 sock,
+                batch: Mutex::new(crate::udpbatch::UdpBatch::new()),
                 st: Mutex::new(PeerState { max_attempts: MAX_TIMER_HANDSHAKES, ..Default::default() }),
                 udp_window: AtomicU32::new(DEFAULT_UDP_WINDOW),
                 event: tokio::sync::Notify::new(),
@@ -1040,14 +1072,13 @@ fn set_buffers(sock: &UdpSocket) {
 }
 
 async fn recv_task(core: Arc<Core>, stack: Arc<Stack>, sock: Arc<UdpSocket>) {
-    const BATCH: usize = 64;
-    let mut bufs: Vec<Vec<u8>> = (0..BATCH).map(|_| vec![0u8; MAX_DATAGRAM]).collect();
-    let mut ranges: Vec<(usize, usize, usize)> = Vec::with_capacity(BATCH);
+    let mut rb = crate::udpbatch::RecvBatch::new(&sock, 16);
+    let mut ranges: Vec<(usize, usize, usize)> = Vec::with_capacity(256);
     loop {
         if core.closed.load(Ordering::Relaxed) {
             return;
         }
-        let n = match sock.recv(&mut bufs[0]).await {
+        let filled = match rb.recv(&sock).await {
             Ok(n) => n,
             Err(e) => {
                 if core.closed.load(Ordering::Relaxed) {
@@ -1059,20 +1090,14 @@ async fn recv_task(core: Arc<Core>, stack: Arc<Stack>, sock: Arc<UdpSocket>) {
             }
         };
         ranges.clear();
-        if let Some((s, l)) = core.on_datagram(&mut bufs[0][..n]) {
-            ranges.push((0, s, l));
-        }
-        for i in 1..BATCH {
-            match sock.try_recv(&mut bufs[i]) {
-                Ok(n) => {
-                    if let Some((s, l)) = core.on_datagram(&mut bufs[i][..n]) {
-                        ranges.push((i, s, l));
-                    }
-                }
-                Err(_) => break,
+        for (i, r) in rb.datagrams(filled) {
+            let o = r.start;
+            if let Some((s, l)) = core.on_datagram(&mut rb.bufs[i][r]) {
+                ranges.push((i, o + s, l));
             }
         }
         if !ranges.is_empty() {
+            let bufs = &rb.bufs;
             stack.input_batch(ranges.iter().map(|&(i, s, l)| &bufs[i][s..s + l]));
         }
     }

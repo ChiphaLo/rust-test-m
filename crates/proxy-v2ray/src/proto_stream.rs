@@ -119,8 +119,7 @@ impl AsyncRead for ProtoStream {
                                     return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected response magic")));
                                 }
                                 if hb[4] != 0 {
-                                    return Poll::Ready(Err(io::Error::new(
-                                        io::ErrorKind::Other,
+                                    return Poll::Ready(Err(io::Error::other(
                                         format!("server rejected the request with status 0x{:02x}", hb[4]),
                                     )));
                                 }

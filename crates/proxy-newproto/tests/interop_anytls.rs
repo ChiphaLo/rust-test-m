@@ -80,10 +80,15 @@ async fn anytls_wrong_password_fails() {
 
 #[test]
 fn anytls_option_errors() {
-    let e = try_outbound("{name: a, type: anytls, server: 1.2.3.4, port: 1, password: p, shadow-tls-opts: {password: x, version: 3}, jls-opts: {username: u, password: y}}").err().unwrap();
+    let e = try_outbound("{name: a, type: anytls, server: 1.2.3.4, port: 1, password: p, shadow-tls-opts: {password: x, version: 3}, jls-opts: {username: u, password: yy}}").err().unwrap();
     assert!(e.contains("mutually exclusive"), "{e}");
-    let e = try_outbound("{name: a, type: anytls, server: 1.2.3.4, port: 1, password: p, restls-opts: {password: x, version-hint: tls13}}").err().unwrap();
-    assert!(e.contains("restls-opts: pending proxy-xtls"), "{e}");
+    let e = try_outbound("{name: a, type: anytls, server: 1.2.3.4, port: 1, password: p, restls-opts: {password: x, version-hint: tls13}, shadow-tls-opts: {password: x, version: 3}}").err().unwrap();
+    assert!(e.contains("security modes are mutually exclusive: ShadowTLS, Restls"), "{e}");
+    assert!(try_outbound("{name: a, type: anytls, server: 1.2.3.4, port: 1, password: p, restls-opts: {password: x, version-hint: tls13}}").is_ok());
+    assert!(try_outbound("{name: a, type: anytls, server: 1.2.3.4, port: 1, password: p, restls-opts: {password: x, version-hint: tls14}}").is_err());
+    let e = try_outbound("{name: a, type: anytls, server: 1.2.3.4, port: 1, password: p, ech-opts: {enable: true, config: '!!'}}").err().unwrap();
+    assert!(e.contains("base64 decode ech config"), "{e}");
+    assert!(try_outbound("{name: a, type: anytls, server: 1.2.3.4, port: 1, password: p, ech-opts: {enable: false, config: '!!'}}").is_ok());
     assert!(try_outbound("{name: a, type: anytls, server: 1.2.3.4, port: 1}").is_err());
     let ob = try_outbound("{name: a, type: anytls, server: 1.2.3.4, port: 443, password: p}").unwrap();
     assert_eq!(ob.info().kind, "AnyTLS");
@@ -97,4 +102,64 @@ async fn anytls_throughput() {
     let ob = outbound(&client(port, ""));
     let p = client(port, "").replace("name: a", "name: p");
     compare_throughput("anytls", &ob, &p, 512 << 20).await;
+}
+
+/// ShadowTLS v2/v3, Restls (TLS 1.3 / 1.2) and JLS through mihomo's anytls
+/// inbound (`shadow-tls`, `res-tls`, `jls-config`), with a local HTTPS
+/// listener as the camouflage handshake destination.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn anytls_security_modes() {
+    let (c, k) = cert();
+    let dport = free_port();
+    let _dest = Server::start(
+        &format!("listeners:\n  - {{name: dest, type: http, listen: 127.0.0.1, port: {dport}, certificate: {c}, private-key: {k}}}"),
+        Some(dport),
+    );
+    // a TLS 1.2-only camouflage site for Restls tls12 (the hint must match the site)
+    let d12 = tls12_site(&c, &k).await;
+    let echo = tcp_echo().await;
+    let uecho = udp_echo().await;
+    let cases = [
+        (
+            format!("shadow-tls: {{enable: true, version: 3, users: [{{name: su, password: stpw}}], handshake: {{dest: '127.0.0.1:{dport}'}}}}"),
+            "shadow-tls-opts: {password: stpw, version: 3}, client-fingerprint: chrome".to_string(),
+        ),
+        (
+            format!("shadow-tls: {{enable: true, version: 2, password: stpw, handshake: {{dest: '127.0.0.1:{dport}'}}}}"),
+            "shadow-tls-opts: {password: stpw, version: 2}".to_string(),
+        ),
+        (format!("res-tls: {{enable: true, dest: '127.0.0.1:{dport}', password: rpw}}"), "restls-opts: {password: rpw, version-hint: tls13}, client-fingerprint: chrome".to_string()),
+        (format!("res-tls: {{enable: true, dest: '127.0.0.1:{d12}', password: rpw}}"), "restls-opts: {password: rpw, version-hint: tls12}, client-fingerprint: firefox".to_string()),
+        (
+            format!("jls-config: {{enable: true, users: [{{username: ju, password: jp}}], sni: example.com, dest: '127.0.0.1:{dport}'}}"),
+            "jls-opts: {username: ju, password: jp}, client-fingerprint: chrome".to_string(),
+        ),
+    ];
+    for (srv_yaml, cli_yaml) in cases {
+        let port = free_port();
+        let srv = Server::start(
+            &format!("listeners:\n  - {{name: in, type: anytls, listen: 127.0.0.1, port: {port}, users: {{u: anypw}}, {srv_yaml}}}"),
+            Some(port),
+        );
+        let ob = outbound(&client(port, &format!(", {cli_yaml}")));
+        check_tcp(&ob, echo, 1 << 20).await;
+        for _ in 0..3 {
+            check_tcp(&ob, echo, 5000).await;
+        }
+        let mut hs = Vec::new();
+        for _ in 0..4 {
+            let ob = ob.clone();
+            hs.push(tokio::spawn(async move { check_tcp(&ob, echo, 100_000).await }));
+        }
+        for h in hs {
+            h.await.unwrap();
+        }
+        check_udp(&ob, uecho).await;
+        // a second, independent node (fresh session) must also work
+        let ob2 = outbound(&client(port, &format!(", disable-reuse: true, {cli_yaml}")));
+        check_tcp(&ob2, echo, 20_000).await;
+        println!("anytls security ok: {cli_yaml}");
+        drop(srv);
+    }
 }

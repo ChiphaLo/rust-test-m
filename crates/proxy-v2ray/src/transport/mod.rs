@@ -4,6 +4,8 @@
 pub mod gun;
 pub mod h2conn;
 pub mod httpobfs;
+pub mod mekya;
+pub mod mkcp;
 pub mod ws;
 pub mod xhttp;
 
@@ -15,41 +17,50 @@ use proxy_core::outbound::io_err;
 use proxy_core::tls::{TlsClient, TlsOptions};
 use proxy_core::BoxStream;
 
-/// A TLS client layer for one use (fixed SNI host and ALPN).
+/// A TLS client layer for one use (fixed SNI host and ALPN), mihomo's
+/// `vmess.StreamTLSConn`: plain TLS (rustls) or one of proxy-xtls's
+/// security modes (REALITY, ShadowTLS, Restls, JLS).
 #[derive(Clone)]
 pub struct TlsLayer {
     client: Result<TlsClient, String>,
     pub host: String,
+    pub alpn: Vec<String>,
+    opts: TlsOptions,
+    pub security: Arc<proxy_xtls::Security>,
 }
 
 impl TlsLayer {
     /// mihomo `vmess.TLSConfig` → `ca.GetTLSConfig`; configuration errors
     /// surface at dial time like in mihomo.
     pub fn new(base: &TlsOptions, host: &str, alpn: Vec<String>) -> TlsLayer {
-        let mut o = base.clone();
-        o.server_name = host.to_string();
-        o.alpn = alpn;
-        TlsLayer { client: o.build().map_err(|e| e.0), host: host.to_string() }
+        TlsLayer::with_security(base, host, alpn, Arc::new(proxy_xtls::Security::None))
     }
 
+    pub fn with_security(base: &TlsOptions, host: &str, alpn: Vec<String>, security: Arc<proxy_xtls::Security>) -> TlsLayer {
+        let mut o = base.clone();
+        o.server_name = host.to_string();
+        o.alpn = alpn.clone();
+        let client = if security.is_none() { o.build().map_err(|e| e.0) } else { Err(String::new()) };
+        TlsLayer { client, host: host.to_string(), alpn, opts: o, security }
+    }
+
+    /// Returns the stream and, for plain TLS, the negotiated ALPN (the
+    /// security modes do not report it, like mihomo's).
     pub async fn handshake(&self, io: BoxStream) -> io::Result<(BoxStream, Option<Vec<u8>>)> {
         security_layer(io, self).await
     }
 }
 
 /// The single place where the security layer is applied to a raw stream.
-///
-/// proxy-xtls integration point: REALITY / ShadowTLS / Restls / JLS are
-/// currently rejected at parse time (`common::check_security`); once wired,
-/// `TlsLayer` gains a `proxy_xtls::Security` and this function calls
-/// `proxy_xtls::connect(io, &layer.host, alpn, &tls_options, &security)`.
 pub async fn security_layer(io: BoxStream, layer: &TlsLayer) -> io::Result<(BoxStream, Option<Vec<u8>>)> {
+    if !layer.security.is_none() {
+        let alpn: Vec<&str> = layer.alpn.iter().map(|s| s.as_str()).collect();
+        let s = proxy_xtls::connect(io, &layer.host, &alpn, &layer.opts, &layer.security).await?;
+        return Ok((s, None));
+    }
     let client = layer.client.as_ref().map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.clone()))?;
     let s = client.connect(&layer.host, io).await?;
     let alpn = s.get_ref().1.alpn_protocol().map(|a| a.to_vec());
-    if std::env::var("V2RAY_TLS_DEBUG").is_ok() {
-        eprintln!("tls suite {:?} alpn {:?}", s.get_ref().1.negotiated_cipher_suite(), alpn);
-    }
     Ok((Box::new(s), alpn))
 }
 
@@ -66,6 +77,13 @@ impl ServerDialer {
         let _ = s.set_nodelay(true);
         Ok(Box::new(s))
     }
+
+    /// `v.dialer.DialContext(ctx, "udp", v.addr)` + `mkcp.Dial`
+    pub async fn kcp(&self, cfg: &mkcp::Config) -> io::Result<BoxStream> {
+        let (sock, addr) = proxy_core::dialer::udp_for_server(&self.server, self.port, &self.opts).await?;
+        sock.connect(addr).await?;
+        Ok(Box::new(mkcp::dial(Arc::new(sock), cfg)))
+    }
 }
 
 /// `network:` and its options.
@@ -76,6 +94,10 @@ pub enum Network {
     H2(Arc<h2conn::H2Config>),
     Grpc(Arc<gun::GunClient>),
     Xhttp(Arc<xhttp::XhttpClient>),
+    /// mKCP over UDP (vmess `network: mkcp|kcp`), TLS optional above it
+    Kcp(Arc<mkcp::Config>),
+    /// mekya: mKCP over HTTP polling (vmess)
+    Mekya(Arc<mekya::MekyaClient>),
 }
 
 /// The full stream stack below the proxy protocol.
@@ -91,19 +113,23 @@ impl Transport {
         match &self.network {
             Network::Grpc(g) => return g.dial().await,
             Network::Xhttp(x) => return x.dial().await,
+            Network::Mekya(m) => return m.dial().await,
             _ => {}
         }
-        let raw = self.dialer.tcp().await?;
+        let raw = match &self.network {
+            Network::Kcp(cfg) => self.dialer.kcp(cfg).await?,
+            _ => self.dialer.tcp().await?,
+        };
         let s = match &self.tls {
             Some(t) => t.handshake(raw).await?.0,
             None => raw,
         };
         match &self.network {
-            Network::Tcp => Ok(s),
+            Network::Tcp | Network::Kcp(_) => Ok(s),
             Network::Ws(c) => ws::connect(s, c).await,
             Network::Http(c) => Ok(Box::new(httpobfs::HttpObfsStream::new(s, c.clone()))),
             Network::H2(c) => h2conn::connect(s, c).await,
-            Network::Grpc(_) | Network::Xhttp(_) => unreachable!(),
+            Network::Grpc(_) | Network::Xhttp(_) | Network::Mekya(_) => unreachable!(),
         }
     }
 }

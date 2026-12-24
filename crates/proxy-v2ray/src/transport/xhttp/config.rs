@@ -339,11 +339,10 @@ impl Config {
                     req.add_cookie(key, &value);
                 }
             }
-            PLACEMENT_QUERY => {
-                if !key.is_empty() && !value.is_empty() {
+            PLACEMENT_QUERY
+                if !key.is_empty() && !value.is_empty() => {
                     req.set_query(key, &value);
                 }
-            }
             _ => {}
         }
         Ok(())

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use proxy_core::{Address, ArcOutbound, BoxDatagram, BoxStream, OptError, OptResult, Opts, Outbound, OutboundInfo};
+use proxy_core::{Address, ArcOutbound, BoxDatagram, BoxStream, OptResult, Opts, Outbound, OutboundInfo};
 
 use crate::datagram::{write_vmess_addr, Framing, StreamDatagram, PACKETADDR_MAGIC};
 use crate::proto_stream::{ProtoStream, Response};
@@ -38,7 +38,25 @@ pub struct Vless {
     xudp: bool,
     dial: proxy_core::DialOpts,
     encryption: Option<Arc<crate::vless_enc::ClientInstance>>,
+    /// `flow: xtls-rprx-vision`
+    vision: Option<Vision>,
 }
+
+/// XTLS Vision through proxy-xtls: it owns the outer TLS (plain TLS 1.3
+/// or REALITY) over the raw TCP connection.
+struct Vision {
+    flow: String,
+    sni: String,
+    alpn: Vec<String>,
+    tls: proxy_core::tls::TlsOptions,
+    security: Arc<proxy_xtls::Security>,
+    encoding: proxy_xtls::vision::PacketEncoding,
+    /// mihomo fails at dial time when the conn below vision is not a TLS
+    /// (or REALITY) connection
+    unusable: Option<&'static str>,
+}
+
+const VISION_NOT_TLS: &str = r#"failed to use vision, maybe "tls" is not enable and "encryption" is empty"#;
 
 pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     let name = o.req_str("name")?;
@@ -54,13 +72,9 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     let encryption = o.string("encryption")?;
     let network = o.string("network")?;
     let _ = o.string_map("ws-headers")?;
-    let mut vision = false;
-    if flow.len() >= 16 {
+    let vision = proxy_xtls::vision::check_flow(&flow)?.is_some();
+    if vision {
         flow.truncate(16);
-        if flow != "xtls-rprx-vision" {
-            return Err(OptError(format!("unsupported xtls flow type: {flow}")));
-        }
-        vision = true;
     }
     match packet_encoding.as_str() {
         "packetaddr" | "packet" => {
@@ -76,15 +90,34 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     if xudp {
         packet_addr = false;
     }
-    let _ = packet_addr;
     let enc = crate::vless_enc::new_client(&encryption)?;
     crate::ech::parse(o)?;
-    crate::common::check_security(o, tls, false)?;
-    if vision {
-        // proxy-xtls integration point: proxy_xtls::vision::dial_vless
-        return Err(crate::common::pending_error("vision"));
-    }
-    let st = StackOptions::parse(o, &server, port, tls, Proto::Vless)?;
+    let security = crate::common::security(o, tls, false)?;
+    let st = StackOptions::parse(o, &server, port, tls, Proto::Vless, security.clone())?;
+    let vision = if vision {
+        let tcp = !matches!(network.as_str(), "ws" | "http" | "h2" | "grpc" | "xhttp");
+        let unusable = if enc.is_some() {
+            Some("vless encryption with vision is not supported by this build")
+        } else if !tls || !tcp || !matches!(&*security, proxy_xtls::Security::None | proxy_xtls::Security::Reality(_)) {
+            Some(VISION_NOT_TLS)
+        } else {
+            None
+        };
+        let mut topts = st.base.clone();
+        let sni = if st.sni.is_empty() { server.clone() } else { st.sni.clone() };
+        topts.server_name = sni.clone();
+        Some(Vision {
+            flow: flow.clone(),
+            sni,
+            alpn: st.alpn.clone().unwrap_or_default(),
+            tls: topts,
+            security: security.clone(),
+            encoding: proxy_xtls::vision::PacketEncoding::from_options(&packet_encoding, packet_addr, xudp),
+            unusable,
+        })
+    } else {
+        None
+    };
     let transport = if network == "xhttp" {
         crate::transport::xhttp::build_vless_transport(o, &st, false)?
     } else {
@@ -97,10 +130,20 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         xudp,
         dial: proxy_core::DialOpts::from_opts(o)?,
         encryption: enc.map(Arc::new),
+        vision,
     }))
 }
 
 impl Vless {
+    async fn vision_raw(&self, v: &Vision) -> io::Result<BoxStream> {
+        if let Some(e) = v.unusable {
+            // the transport is dialled first, like mihomo
+            let _ = self.connect().await?;
+            return Err(connect_error(&self.info.addr, io::Error::other(e)));
+        }
+        self.transport.dialer.tcp().await.map_err(|e| connect_error(&self.info.addr, e))
+    }
+
     async fn connect(&self) -> io::Result<BoxStream> {
         let c = self.transport.connect().await.map_err(|e| connect_error(&self.info.addr, e))?;
         match &self.encryption {
@@ -117,12 +160,26 @@ impl Outbound for Vless {
     }
 
     async fn dial_tcp(&self, dst: &Address) -> io::Result<BoxStream> {
+        if let Some(v) = &self.vision {
+            let raw = self.vision_raw(v).await?;
+            let alpn: Vec<&str> = v.alpn.iter().map(|s| s.as_str()).collect();
+            return proxy_xtls::vision::dial_vless(raw, &v.sni, &alpn, &v.tls, &v.security, self.uuid, &v.flow, dst, false)
+                .await
+                .map_err(|e| connect_error(&self.info.addr, e));
+        }
         let c = self.connect().await?;
         Ok(Box::new(ProtoStream::new(c, request_header(&self.uuid, CMD_TCP, Some(dst)), Response::Vless)))
     }
 
     async fn dial_udp(&self, dst: &Address) -> io::Result<BoxDatagram> {
         let target = crate::vmess::resolve_udp_target(dst, &self.dial).await?;
+        if let Some(v) = &self.vision {
+            let raw = self.vision_raw(v).await?;
+            let alpn: Vec<&str> = v.alpn.iter().map(|s| s.as_str()).collect();
+            return proxy_xtls::vision::dial_vless_udp(raw, &v.sni, &alpn, &v.tls, &v.security, self.uuid, &v.flow, &target, v.encoding)
+                .await
+                .map_err(|e| connect_error(&self.info.addr, e));
+        }
         let c = self.connect().await?;
         if self.xudp {
             let s = ProtoStream::new(c, request_header(&self.uuid, CMD_MUX, None), Response::Vless);
