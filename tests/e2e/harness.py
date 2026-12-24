@@ -513,6 +513,10 @@ def scenarios():
     S.append(("ping-socks5", dict(req=make_request([("TEST_PING_RTT", ""), ("TEST_PING_CONN", ""), ("TEST_HTTP_CODE", ""), ("TEST_PING_PACKET_LOSS", ""), ("TEST_PING_MAX_RTT", ""), ("TEST_PING_TOTAL_RTT", ""), ("TEST_PING_TOTAL_CONN", ""), ("TEST_PING_SD_RTT", ""), ("TEST_PING_SD_CONN", ""), ("NOT_A_MATRIX", "")],
                                                 [("socks", SOCKS_NODE), ("http", HTTP_NODE), ("badauth", BAD_AUTH_NODE), ("dead", DEAD_NODE), ("unknown", UNKNOWN_NODE), ("smux", SMUX_NODE)]),
                                   loose={"TEST_PING_RTT", "TEST_PING_CONN", "TEST_PING_MAX_RTT", "TEST_PING_TOTAL_RTT", "TEST_PING_TOTAL_CONN", "TEST_PING_SD_RTT", "TEST_PING_SD_CONN"})))
+    # dialer-proxy names a proxy of mihomo's tunnel; miaospeed has none, so the
+    # node is unusable rather than dialed directly
+    S.append(("dialer-proxy", dict(req=make_request([("TEST_PING_RTT", ""), ("TEST_HTTP_CODE", ""), ("UDP_TYPE", "")],
+                                                    [("dp", SOCKS_NODE.replace("name: s5", "name: dp") + "dialer-proxy: s5\n")]))))
     S.append(("ping-zero-avg", dict(req=make_request([("TEST_PING_PACKET_LOSS", ""), ("TEST_HTTP_CODE", "")], [("socks", SOCKS_NODE)], ping_over=0))))
     S.append(("local-vendor", dict(req=make_request([("TEST_HTTP_CODE", ""), ("UDP_TYPE", "")], [("local", "")], vendor="Local"))))
     S.append(("api-v1", dict(req=make_request([("TEST_HTTP_CODE", "")], [("socks", SOCKS_NODE)], api=1))))

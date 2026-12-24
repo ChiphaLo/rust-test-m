@@ -62,6 +62,9 @@ pub struct DialOpts {
     pub ip_version: IpVersion,
     pub tfo: bool,
     pub mptcp: bool,
+    /// `dialer-proxy`: mihomo dials through the named proxy of its tunnel.
+    /// miaospeed parses each node alone, with no tunnel, so every dial fails.
+    pub dialer_proxy: String,
 }
 
 impl DialOpts {
@@ -72,7 +75,17 @@ impl DialOpts {
             ip_version: IpVersion::parse(&o.string("ip-version")?),
             tfo: o.flag("tfo")?,
             mptcp: o.flag("mptcp")?,
+            dialer_proxy: o.string("dialer-proxy")?,
         })
+    }
+
+    /// proxydialer.byNameProxyDialer with `TunnelForAPI == nil`.
+    pub fn check_dialer_proxy(&self) -> io::Result<()> {
+        if self.dialer_proxy.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::Other, "tunnel is invalid, must be proxydialer.Tunnel, but got: <nil>"))
+        }
     }
 
     fn iface(&self) -> String {
@@ -203,6 +216,7 @@ pub fn set_go_keepalive(s: &socket2::SockRef<'_>) {
 }
 
 async fn connect_one(ip: IpAddr, port: u16, opts: &DialOpts) -> io::Result<TcpStream> {
+    opts.check_dialer_proxy()?;
     let sock = if ip.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
     {
         let sref = socket2::SockRef::from(&sock);
@@ -228,6 +242,7 @@ async fn connect_one(ip: IpAddr, port: u16, opts: &DialOpts) -> io::Result<TcpSt
 
 /// Dial a TCP connection to `host:port` (the proxy server).
 pub async fn connect_tcp(host: &str, port: u16, opts: &DialOpts) -> io::Result<TcpStream> {
+    opts.check_dialer_proxy()?;
     let ips = resolve(host, opts).await?;
     if ips.len() == 1 {
         return connect_one(ips[0], port, opts).await;
@@ -266,6 +281,7 @@ pub async fn connect_addr(addr: &Address, opts: &DialOpts) -> io::Result<TcpStre
 
 /// Bind an unconnected UDP socket suitable for talking to `peer`'s family.
 pub async fn bind_udp_for(peer: IpAddr, opts: &DialOpts) -> io::Result<UdpSocket> {
+    opts.check_dialer_proxy()?;
     let domain = if peer.is_ipv4() { socket2::Domain::IPV4 } else { socket2::Domain::IPV6 };
     let s = socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
     {
@@ -289,6 +305,7 @@ pub async fn bind_udp_for(peer: IpAddr, opts: &DialOpts) -> io::Result<UdpSocket
 /// Resolve the server and bind a UDP socket for it; returns the socket and
 /// the resolved server address.
 pub async fn udp_for_server(host: &str, port: u16, opts: &DialOpts) -> io::Result<(UdpSocket, SocketAddr)> {
+    opts.check_dialer_proxy()?;
     let ips = resolve(host, opts).await?;
     let ip = ips[0];
     let sock = bind_udp_for(ip, opts).await?;
