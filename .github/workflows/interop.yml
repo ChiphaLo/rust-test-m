@@ -61,8 +61,10 @@ jobs:
           /home/claude/bin/mihomo -v
       - name: interop tests
         run: |
-          set -o pipefail
-          run() { cargo test --release -p "$1" --test "$2" -- --include-ignored --test-threads=2; }
+          # Every target runs (one test at a time: the runner has 2 vCPUs and
+          # each test also runs mihomo); the failed ones are listed at the end.
+          failed=""
+          run() { cargo test --release -p "$1" --test "$2" -- --include-ignored --test-threads=1 || failed="$failed $1/$2"; }
           run proxy-newproto interop_anytls
           run proxy-newproto interop_gost
           run proxy-newproto interop_mieru
@@ -90,3 +92,4 @@ jobs:
           run proxy-xtls ech_local
           run proxy-xtls interop_modes
           run proxy-xtls interop_vless
+          if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
