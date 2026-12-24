@@ -96,8 +96,10 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     let st = StackOptions::parse(o, &server, port, tls, Proto::Vless, security.clone())?;
     let vision = if vision {
         let tcp = !matches!(network.as_str(), "ws" | "http" | "h2" | "grpc" | "xhttp");
+        // with encryption, vision.NewConn finds the CommonConn on any
+        // transport; without it, it needs the outer TLS 1.3 conn
         let unusable = if enc.is_some() {
-            Some("vless encryption with vision is not supported by this build")
+            None
         } else if !tls || !tcp || !matches!(&*security, proxy_xtls::Security::None | proxy_xtls::Security::Reality(_)) {
             Some(VISION_NOT_TLS)
         } else {
@@ -135,6 +137,15 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
 }
 
 impl Vless {
+    /// Encryption + Vision: the transport, the encryption handshake, then
+    /// VLESS with Vision over the CommonConn.
+    async fn vision_enc(&self, enc: &Arc<crate::vless_enc::ClientInstance>, v: &Vision, target: &proxy_xtls::vision::VlessTarget) -> io::Result<proxy_xtls::vision::VlessStream> {
+        let c = self.transport.connect().await.map_err(|e| connect_error(&self.info.addr, e))?;
+        let cc = enc.handshake_common(c).await.map_err(|e| connect_error(&self.info.addr, e))?;
+        let vision = proxy_xtls::vision::check_flow(&v.flow).map_err(io::Error::from)?.is_some();
+        Ok(proxy_xtls::vision::VlessStream::new(cc, self.uuid, vision, target))
+    }
+
     async fn vision_raw(&self, v: &Vision) -> io::Result<BoxStream> {
         if let Some(e) = v.unusable {
             // the transport is dialled first, like mihomo
@@ -160,6 +171,9 @@ impl Outbound for Vless {
     }
 
     async fn dial_tcp(&self, dst: &Address) -> io::Result<BoxStream> {
+        if let (Some(v), Some(enc)) = (&self.vision, &self.encryption) {
+            return Ok(Box::new(self.vision_enc(enc, v, &proxy_xtls::vision::VlessTarget::Tcp(dst.clone())).await?));
+        }
         if let Some(v) = &self.vision {
             let raw = self.vision_raw(v).await?;
             let alpn: Vec<&str> = v.alpn.iter().map(|s| s.as_str()).collect();
@@ -173,6 +187,10 @@ impl Outbound for Vless {
 
     async fn dial_udp(&self, dst: &Address) -> io::Result<BoxDatagram> {
         let target = crate::vmess::resolve_udp_target(dst, &self.dial).await?;
+        if let (Some(v), Some(enc)) = (&self.vision, &self.encryption) {
+            let s = self.vision_enc(enc, v, &proxy_xtls::vision::udp_target(v.encoding, &target)).await?;
+            return Ok(Box::new(proxy_xtls::vision::VlessPacketConn::new(Box::new(s), v.encoding, target)));
+        }
         if let Some(v) = &self.vision {
             let raw = self.vision_raw(v).await?;
             let alpn: Vec<&str> = v.alpn.iter().map(|s| s.as_str()).collect();

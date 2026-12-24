@@ -244,9 +244,29 @@ enum ReadState {
     Plain,
 }
 
+/// The connection Vision pads over and, in direct mode, bypasses: the outer
+/// TLS, or VLESS encryption's CommonConn (mihomo `vision.NewConn` accepts
+/// either).
+pub trait DirectIo: AsyncRead + AsyncWrite + Unpin + Send {
+    /// Later reads return the decrypted bytes already buffered, then the raw
+    /// connection.
+    fn set_read_direct(&mut self);
+    /// Later writes go to the raw connection.
+    fn set_write_direct(&mut self);
+}
+
+impl DirectIo for TlsStream<BoxStream> {
+    fn set_read_direct(&mut self) {
+        TlsStream::set_read_direct(self)
+    }
+    fn set_write_direct(&mut self) {
+        TlsStream::set_write_direct(self)
+    }
+}
+
 /// A VLESS stream over this crate's TLS, with or without Vision.
 pub struct VlessStream {
-    inner: TlsStream<BoxStream>,
+    inner: Box<dyn DirectIo>,
     uuid: [u8; 16],
     vision: bool,
     filter: Filter,
@@ -272,10 +292,10 @@ pub struct VlessStream {
 }
 
 impl VlessStream {
-    pub fn new(inner: TlsStream<BoxStream>, uuid: [u8; 16], vision: bool, target: &VlessTarget) -> VlessStream {
+    pub fn new(inner: impl DirectIo + 'static, uuid: [u8; 16], vision: bool, target: &VlessTarget) -> VlessStream {
         let header = request_header(&uuid, if vision { Some(XRV) } else { None }, target);
         VlessStream {
-            inner,
+            inner: Box::new(inner),
             uuid,
             vision,
             filter: Filter::new(),
@@ -698,6 +718,15 @@ pub async fn dial_vless_udp(
     };
     let s: BoxStream = Box::new(VlessStream::new(t, uuid, vision, &target));
     Ok(Box::new(VlessPacketConn::new(s, encoding, dst.clone())))
+}
+
+/// The VLESS target for a UDP association in `encoding`.
+pub fn udp_target(encoding: PacketEncoding, dst: &Address) -> VlessTarget {
+    match encoding {
+        PacketEncoding::Xudp => VlessTarget::Mux,
+        PacketEncoding::PacketAddr => VlessTarget::Udp(Address::Domain(PACKET_ADDR_MAGIC.into(), 443)),
+        PacketEncoding::None => VlessTarget::Udp(dst.clone()),
+    }
 }
 
 /// VLESS UDP over a stream, in one of the three encodings.

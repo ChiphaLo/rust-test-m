@@ -343,7 +343,12 @@ impl ClientInstance {
     }
 
     /// `ClientInstance.Handshake`
-    pub async fn handshake(self: &Arc<Self>, mut conn: BoxStream) -> io::Result<BoxStream> {
+    pub async fn handshake(self: &Arc<Self>, conn: BoxStream) -> io::Result<BoxStream> {
+        Ok(Box::new(self.handshake_common(conn).await?))
+    }
+
+    /// [`Self::handshake`] with the concrete connection (Vision needs it).
+    pub async fn handshake_common(self: &Arc<Self>, mut conn: BoxStream) -> io::Result<CommonConn> {
         let use_aes = has_aes_gcm_hw();
         let ivr = 16 + self.relays_len;
         let pfs_len = 18 + 1184 + 32 + 16;
@@ -370,7 +375,7 @@ impl ClientInstance {
                 let (xor, peer_xor) =
                     if self.xor_mode == 2 { (Some(XorState::new(Some(new_ctr(&united, &iv)), pre.len())), Some(XorState::new(None, 16))) } else { (None, None) };
                 let st = CommonConn::new(conn, use_aes, united, aead, None, RStage::ServerRandom, pre, BytesMut::new(), xor, peer_xor, Some(self.clone()));
-                return Ok(Box::new(st));
+                return Ok(st);
             }
         }
 
@@ -442,7 +447,7 @@ impl ClientInstance {
         };
         let HsReader { conn, buf } = rd;
         let st = CommonConn::new(conn, use_aes, united, aead, Some(peer_aead), RStage::Padding(length), Vec::new(), buf, xor, peer_xor, None);
-        Ok(Box::new(st))
+        Ok(st)
     }
 }
 
@@ -559,6 +564,11 @@ pub struct CommonConn {
     /// bytes accepted by a write still being drained
     wlen: usize,
     rec: Vec<u8>,
+    /// Vision direct copy: past this point reads and writes skip the AEAD
+    /// (the XorConn header masking of xorpub still applies, as in mihomo
+    /// where Vision's raw conn is the XorConn)
+    direct_read: bool,
+    direct_write: bool,
 }
 
 impl CommonConn {
@@ -595,6 +605,8 @@ impl CommonConn {
             pre_pending,
             wlen: 0,
             rec: Vec::with_capacity(MAX_CHUNK + 16),
+            direct_read: false,
+            direct_write: false,
         };
         c.apply_peer_xor();
         c
@@ -662,6 +674,23 @@ impl AsyncRead for CommonConn {
                     this.consume(total);
                 } else {
                     this.plain = Some((s + n, e, total));
+                }
+                return Poll::Ready(Ok(()));
+            }
+            if this.direct_read {
+                if !this.rbuf.is_empty() {
+                    // read ahead of the last record: raw bytes, already unmasked
+                    let n = this.rbuf.len().min(buf.remaining());
+                    buf.put_slice(&this.rbuf[..n]);
+                    this.consume(n);
+                    return Poll::Ready(Ok(()));
+                }
+                let before = buf.filled().len();
+                ready!(Pin::new(&mut this.inner).poll_read(cx, buf))?;
+                if let Some(x) = this.peer_xor.as_mut() {
+                    if x.ctr.is_some() {
+                        x.process_in(&mut buf.filled_mut()[before..]);
+                    }
                 }
                 return Poll::Ready(Ok(()));
             }
@@ -734,6 +763,18 @@ impl AsyncWrite for CommonConn {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
+        if this.direct_write {
+            let take = buf.len().min(8 * MAX_CHUNK);
+            let start = this.wbuf.len();
+            this.wbuf.extend_from_slice(&buf[..take]);
+            if let Some(x) = this.xor.as_mut() {
+                x.process_out(&mut this.wbuf[start..]);
+            }
+            this.wlen = take;
+            ready!(this.poll_drain(cx))?;
+            this.wlen = 0;
+            return Poll::Ready(Ok(take));
+        }
         let take = buf.len().min(8 * MAX_CHUNK);
         let start = if this.pre_pending { 0 } else { this.wbuf.len() };
         this.pre_pending = false;
@@ -768,6 +809,15 @@ impl AsyncWrite for CommonConn {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         ready!(self.poll_drain(cx))?;
         Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+impl proxy_xtls::vision::DirectIo for CommonConn {
+    fn set_read_direct(&mut self) {
+        self.direct_read = true;
+    }
+    fn set_write_direct(&mut self) {
+        self.direct_write = true;
     }
 }
 
