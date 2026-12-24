@@ -4,5 +4,6 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
+    miaospeed::util::raise_nofile_limit();
     miaospeed::cli::run();
 }

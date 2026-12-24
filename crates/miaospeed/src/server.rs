@@ -349,6 +349,9 @@ pub async fn init_server() {
             }
         };
         let _ = s.set_nodelay(true);
+        // net.Listen enables keep-alive on accepted connections, so a client
+        // that vanishes without a FIN is dropped instead of held forever.
+        proxy_core::dialer::set_go_keepalive(&socket2::SockRef::from(&s));
         let remote = crate::util::go_addr(&peer);
         match &tls {
             None => {

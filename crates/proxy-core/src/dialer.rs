@@ -193,13 +193,22 @@ pub fn interface_addr(name: &str, v4: bool) -> Option<IpAddr> {
     }
 }
 
+/// Go's default TCP keep-alive (net.Dialer / net.ListenConfig since Go 1.23):
+/// idle 15 s, probe interval 15 s, 9 probes.
+pub fn set_go_keepalive(s: &socket2::SockRef<'_>) {
+    let ka = socket2::TcpKeepalive::new().with_time(std::time::Duration::from_secs(15));
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "freebsd"))]
+    let ka = ka.with_interval(std::time::Duration::from_secs(15)).with_retries(9);
+    let _ = s.set_tcp_keepalive(&ka);
+}
+
 async fn connect_one(ip: IpAddr, port: u16, opts: &DialOpts) -> io::Result<TcpStream> {
     let sock = if ip.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
     {
         let sref = socket2::SockRef::from(&sock);
         bind_socket(&sref, opts, ip)?;
         let _ = sref.set_nodelay(true);
-        let _ = sref.set_keepalive(true);
+        set_go_keepalive(&sref);
         #[cfg(target_os = "linux")]
         if opts.tfo {
             unsafe {
