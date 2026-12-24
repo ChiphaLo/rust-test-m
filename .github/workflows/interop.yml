@@ -60,6 +60,12 @@ jobs:
           bash crates/proxy-ss/tests/gostwsserver/build.sh
           /home/claude/bin/mihomo -v
       - name: interop tests
+        env:
+          # keep the mihomo directories (config + debug log) for the artifact
+          KEEP: "1"
+          KEEP_MIHOMO: "1"
+          DEBUG: "1"
+          MIHOMO_LOG: debug
         run: |
           # Every target runs (one test at a time: the runner has 2 vCPUs and
           # each test also runs mihomo); the failed ones are listed at the end.
@@ -93,3 +99,12 @@ jobs:
           run proxy-xtls interop_modes
           run proxy-xtls interop_vless
           if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
+      - name: mihomo logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: interop-mihomo-logs
+          path: |
+            /tmp/proxy-*mihomo*/config.yaml
+            /tmp/proxy-*mihomo*/log.txt
+          retention-days: 7
