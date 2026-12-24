@@ -75,12 +75,21 @@ impl Server {
         let cfg = format!("log-level: warning\nipv6: false\nmode: rule\n{rules}{extra}\n");
         std::fs::write(dir.join("config.yaml"), cfg).unwrap();
         let log = std::fs::File::create(dir.join("log.txt")).unwrap();
+        // mihomo opens listeners before tunnel.OnRunning(); until then
+        // handleTCPConn closes external connections even after a successful
+        // handshake. The post-up hook runs after ApplyConfig returns.
+        let ready = dir.join("ready");
+        if ready.exists() {
+            std::fs::remove_file(&ready).unwrap();
+        }
         let child = Command::new(mihomo())
             .env("SAFE_PATHS", "/tmp")
             .arg("-d")
             .arg(&dir)
             .arg("-f")
             .arg(dir.join("config.yaml"))
+            .arg("-post-up")
+            .arg(format!(": > '{}'", ready.display()))
             .stdout(log.try_clone().unwrap())
             .stderr(log)
             .spawn()
@@ -89,7 +98,7 @@ impl Server {
         match wait_port {
             Some(p) => {
                 let t = Instant::now();
-                while std::net::TcpStream::connect(("127.0.0.1", p)).is_err() {
+                while !ready.exists() || std::net::TcpStream::connect(("127.0.0.1", p)).is_err() {
                     assert!(t.elapsed() < Duration::from_secs(10), "mihomo did not listen: {}", s.log());
                     std::thread::sleep(Duration::from_millis(50));
                 }

@@ -189,7 +189,10 @@ impl Controller for Brutal {
         }
         let budget = self.budget(Instant::now());
         let paced = if budget >= self.mtu { self.in_flight + budget + 1 } else { self.in_flight.max(1) };
-        cwnd.min(paced).max(1)
+        // Quinn blocks when actual_in_flight + segment_size >= window.
+        // on_sent also counts ACK-only packets, so our estimate can be
+        // nonzero with no ACK forthcoming to reopen a closed window.
+        cwnd.min(paced).max(self.mtu + 1)
     }
 
     fn clone_box(&self) -> Box<dyn Controller> {
@@ -224,6 +227,7 @@ impl CcSwitch {
 }
 
 pub struct Switchable {
+    mtu: u16,
     inner: Box<dyn Controller>,
     switch: Arc<CcSwitch>,
 }
@@ -233,7 +237,9 @@ impl Switchable {
     fn poll_switch(&mut self) {
         if self.switch.flag.load(Ordering::Relaxed) {
             self.switch.flag.store(false, Ordering::Relaxed);
-            if let Some(c) = self.switch.pending.lock().take() {
+            if let Some(mut c) = self.switch.pending.lock().take() {
+                // Path MTU discovery may have completed before authentication.
+                c.on_mtu_update(self.mtu);
                 self.inner = c;
             }
         }
@@ -259,6 +265,7 @@ impl Controller for Switchable {
     }
     fn on_mtu_update(&mut self, new_mtu: u16) {
         self.poll_switch();
+        self.mtu = new_mtu;
         self.inner.on_mtu_update(new_mtu)
     }
     fn window(&self) -> u64 {
@@ -268,7 +275,7 @@ impl Controller for Switchable {
         self.inner.metrics()
     }
     fn clone_box(&self) -> Box<dyn Controller> {
-        Box::new(Switchable { inner: self.inner.clone_box(), switch: self.switch.clone() })
+        Box::new(Switchable { mtu: self.mtu, inner: self.inner.clone_box(), switch: self.switch.clone() })
     }
     fn initial_window(&self) -> u64 {
         self.inner.initial_window()
@@ -286,7 +293,7 @@ pub struct SwitchableFactory {
 impl ControllerFactory for SwitchableFactory {
     fn build(self: Arc<Self>, now: Instant, current_mtu: u16) -> Box<dyn Controller> {
         let inner = Arc::new(CubicConfig::default()).build(now, current_mtu);
-        Box::new(Switchable { inner, switch: self.switch.clone() })
+        Box::new(Switchable { mtu: current_mtu, inner, switch: self.switch.clone() })
     }
 }
 
@@ -326,6 +333,19 @@ pub fn named_controller(name: &str, cwnd_packets: u64, bbr_profile: &str, now: I
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brutal_allows_progress_after_ack_only_send() {
+        let mut b = Brutal::new(8_000_000, BrutalKind::Hy2);
+        b.on_mtu_update(1452);
+        b.srtt = Duration::from_micros(50);
+        let now = Instant::now();
+        b.on_end_acks(now, 0, false, None);
+        // Quinn reports even ACK-only packets to on_sent. Such packets do not
+        // count towards Quinn's bytes in flight and need not elicit another ACK.
+        b.on_sent(now, 48, 1);
+        assert!(b.window() > b.mtu, "Quinn blocks a full segment at equality");
+    }
 
     #[test]
     fn brutal_ack_rate_and_window() {

@@ -369,6 +369,7 @@ pub struct RestlsConn {
     send_buf: Vec<u8>,
     out: Vec<u8>,
     out_pos: usize,
+    waiters: proxy_core::wakers::Waiters,
     opener: Opener,
     eof: bool,
 }
@@ -388,6 +389,7 @@ impl RestlsConn {
             send_buf: Vec::new(),
             out: Vec::new(),
             out_pos: 0,
+            waiters: Default::default(),
             opener,
             eof: false,
         }
@@ -530,6 +532,11 @@ impl RestlsConn {
     }
 
     fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = self.poll_drain_inner(cx);
+        self.waiters.track(cx, result)
+    }
+
+    fn poll_drain_inner(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         while self.out_pos < self.out.len() {
             let n = ready!(Pin::new(&mut self.io).poll_write(cx, &self.out[self.out_pos..]))?;
             if n == 0 {

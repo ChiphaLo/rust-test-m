@@ -266,13 +266,19 @@ struct V2Conn {
     // write state
     out: Vec<u8>,
     out_pos: usize,
+    waiters: proxy_core::wakers::Waiters,
 }
 
 impl V2Conn {
     fn new(io: BoxStream, sum: [u8; 8]) -> V2Conn {
-        V2Conn { io, prefix: Some(sum), rd: RecReader::new(&[]), ppos: 0, pend: 0, out: Vec::new(), out_pos: 0 }
+        V2Conn { io, prefix: Some(sum), rd: RecReader::new(&[]), ppos: 0, pend: 0, out: Vec::new(), out_pos: 0, waiters: Default::default() }
     }
     fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = self.poll_drain_inner(cx);
+        self.waiters.track(cx, result)
+    }
+
+    fn poll_drain_inner(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         while self.out_pos < self.out.len() {
             let n = ready!(Pin::new(&mut self.io).poll_write(cx, &self.out[self.out_pos..]))?;
             if n == 0 {
@@ -602,6 +608,7 @@ async fn connect_v3(
         pend: 0,
         out: Vec::new(),
         out_pos: 0,
+        waiters: Default::default(),
         eof: false,
     }))
 }
@@ -617,6 +624,7 @@ struct VerifiedConn {
     pend: usize,
     out: Vec<u8>,
     out_pos: usize,
+    waiters: proxy_core::wakers::Waiters,
     eof: bool,
 }
 
@@ -648,6 +656,11 @@ fn alert_record() -> [u8; 31] {
 
 impl VerifiedConn {
     fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = self.poll_drain_inner(cx);
+        self.waiters.track(cx, result)
+    }
+
+    fn poll_drain_inner(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         while self.out_pos < self.out.len() {
             let n = ready!(Pin::new(&mut self.io).poll_write(cx, &self.out[self.out_pos..]))?;
             if n == 0 {
@@ -755,6 +768,40 @@ impl AsyncWrite for VerifiedConn {
 mod tests {
     use super::*;
     use proxy_core::value::parse_yaml;
+
+    #[test]
+    fn reader_draining_a_record_wakes_blocked_writer() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::task::{Wake, Waker};
+
+        #[derive(Default)]
+        struct Signal(AtomicBool);
+        impl Wake for Signal {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        // The first record (5 header + 8 prefix + 4 data) exceeds capacity by one.
+        let (io, mut peer) = tokio::io::duplex(16);
+        let mut stream = V2Conn::new(Box::new(io), [0; 8]);
+        let mut s = Pin::new(&mut stream);
+        let writer = Arc::new(Signal::default());
+        let waker = Waker::from(writer.clone());
+        let mut wc = Context::from_waker(&waker);
+        let mut rc = Context::from_waker(Waker::noop());
+        assert!(matches!(s.as_mut().poll_write(&mut wc, b"data"), Poll::Ready(Ok(4))));
+        assert!(s.as_mut().poll_flush(&mut wc).is_pending());
+
+        // A split reader also polls the blocked write, replacing the socket's waker.
+        let mut buf = [0; 16];
+        assert!(s.as_mut().poll_read(&mut rc, &mut ReadBuf::new(&mut buf)).is_pending());
+        assert!(matches!(Pin::new(&mut peer).poll_read(&mut rc, &mut ReadBuf::new(&mut buf)), Poll::Ready(Ok(()))));
+        assert!(s.as_mut().poll_read(&mut rc, &mut ReadBuf::new(&mut buf)).is_pending());
+        assert!(writer.0.load(Ordering::SeqCst), "writer lost its wakeup");
+        assert!(matches!(s.poll_flush(&mut wc), Poll::Ready(Ok(()))));
+    }
+
 
     #[test]
     fn options() {
