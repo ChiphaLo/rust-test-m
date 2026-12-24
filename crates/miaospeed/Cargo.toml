@@ -16,6 +16,13 @@ path = "src/lib.rs"
 [dependencies]
 proxy-core.workspace = true
 proxy-basic = { path = "../proxy-basic" }
+proxy-ss = { path = "../proxy-ss" }
+proxy-ssr = { path = "../proxy-ssr" }
+proxy-v2ray = { path = "../proxy-v2ray" }
+proxy-quic = { path = "../proxy-quic" }
+proxy-quicx = { path = "../proxy-quicx" }
+proxy-tunnel = { path = "../proxy-tunnel" }
+proxy-newproto = { path = "../proxy-newproto" }
 tokio.workspace = true
 bytes.workspace = true
 futures.workspace = true
