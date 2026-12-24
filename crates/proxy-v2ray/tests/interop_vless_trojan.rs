@@ -73,6 +73,10 @@ async fn trojan_all() {
     tcase(&trojan_in(", ws-path: /echo"), ", network: ws, ws-opts: {path: /echo}").await;
     tcase(&trojan_in(", ws-path: /echo"), ", network: ws, ws-opts: {path: /echo, max-early-data: 2048, early-data-header-name: Sec-WebSocket-Protocol}").await;
     tcase(&trojan_in(", grpc-service-name: echo"), ", network: grpc, grpc-opts: {grpc-service-name: echo}").await;
+    // Note: the mihomo trojan listener with `ss-option` drops roughly 2% of
+    // 2 MiB echo connections before reading the trojan key; mihomo's own
+    // trojan client fails the same way against it, so an occasional
+    // "early eof" here comes from the server side, not this client.
     for m in ["aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305"] {
         tcase(
             &trojan_in(&format!(", ss-option: {{enabled: true, method: {m}, password: sspass}}")),
@@ -81,3 +85,4 @@ async fn trojan_all() {
         .await;
     }
 }
+

@@ -316,3 +316,4 @@ mod tests {
         assert_eq!(hex::encode(evp_bytes_to_key("password", 32)), "5f4dcc3b5aa765d61d8327deb882cf992b95990a9151374abd8ff8c5a7a0fe08");
     }
 }
+
