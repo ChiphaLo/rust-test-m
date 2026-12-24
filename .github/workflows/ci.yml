@@ -1,0 +1,45 @@
+name: ci
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: unit tests
+        # interop tests against a real mihomo are #[ignore]d; see tests/e2e/README.md
+        run: cargo test --workspace --release
+
+  static-build:
+    name: static build (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: install zig and cargo-zigbuild
+        run: pip install ziglang cargo-zigbuild
+      - name: build
+        run: cargo zigbuild --release --target ${{ matrix.target }} -p miaospeed
+      - name: check static
+        run: file target/${{ matrix.target }}/release/miaospeed | tee /dev/stderr | grep -q "statically linked"
