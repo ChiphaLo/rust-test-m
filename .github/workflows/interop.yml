@@ -101,10 +101,15 @@ jobs:
           if [ -n "$failed" ]; then echo "failed:$failed"; exit 1; fi
       - name: mihomo logs
         if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: interop-mihomo-logs
-          path: |
-            /tmp/proxy-*mihomo*/config.yaml
-            /tmp/proxy-*mihomo*/log.txt
-          retention-days: 7
+        run: |
+          # the warnings and errors of every kept mihomo run, newest last
+          for d in $(ls -dtr /tmp/proxy-*mihomo* 2>/dev/null); do
+            l="$d/log.txt"
+            [ -s "$l" ] || continue
+            m=$(grep -aiE "level=(warn|error)|error|refused|timeout|fail" "$l" | tail -n 25)
+            [ -n "$m" ] || continue
+            echo "::group::$d"
+            grep -aE "name: |type: " "$d/config.yaml" | head -n 6
+            echo "$m"
+            echo "::endgroup::"
+          done

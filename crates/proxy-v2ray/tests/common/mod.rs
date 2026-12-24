@@ -89,7 +89,9 @@ impl Server {
     pub fn listener(l: &str) -> (Server, u16) {
         let port = free_port();
         let l = l.replace("{PORT}", &port.to_string());
-        (Server::start(&format!("listeners:\n  - {l}\n")), port)
+        let s = Server::start(&format!("listeners:\n  - {l}\n"));
+        wait_tcp(port);
+        (s, port)
     }
     pub fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("log.txt")).unwrap_or_default()
@@ -376,7 +378,23 @@ pub fn start_with_dest(inbound: &str) -> (Server, u16) {
     let cfg = format!(
         "listeners:\n  - {{name: dest, type: http, listen: 127.0.0.1, port: {dest}, certificate: {{CERT}}, private-key: {{KEY}}}}\n  - {inbound}\n"
     );
-    (Server::start(&cfg), port)
+    let s = Server::start(&cfg);
+    wait_tcp(dest);
+    wait_tcp(port);
+    (s, port)
+}
+
+/// mihomo's `-post-up` can run before every listener accepts (seen on
+/// GitHub runners): wait up to 5 s for a TCP listener on `port`; UDP-only
+/// listeners just run out the wait.
+pub fn wait_tcp(port: u16) {
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(5) {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
 }
 
 /// (inbound reality-config, outbound tls+reality options)
