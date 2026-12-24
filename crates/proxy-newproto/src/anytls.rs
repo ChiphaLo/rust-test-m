@@ -504,8 +504,10 @@ struct FrameReader<R> {
 impl<R: AsyncRead + Unpin> FrameReader<R> {
     async fn need(&mut self, n: usize) -> io::Result<()> {
         while self.buf.len() < n {
-            if self.buf.capacity() - self.buf.len() < 16 * 1024 {
-                self.buf.reserve(64 * 1024);
+            // Large blocks: frames are split off and freed on the stream's
+            // task, so fewer, bigger allocations keep cross-thread frees cheap.
+            if self.buf.capacity() - self.buf.len() < (n - self.buf.len()).max(16 * 1024) {
+                self.buf.reserve((n - self.buf.len()).max(512 * 1024));
             }
             if self.r.read_buf(&mut self.buf).await? == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
@@ -520,7 +522,7 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
 }
 
 async fn reader_task<R: AsyncRead + Unpin>(r: R, sess: Weak<Session>) {
-    let mut fr = FrameReader { r, buf: BytesMut::with_capacity(128 * 1024) };
+    let mut fr = FrameReader { r, buf: BytesMut::with_capacity(512 * 1024) };
     let _ = async {
         loop {
             fr.need(HDR).await?;

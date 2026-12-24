@@ -51,3 +51,4 @@ tar = { version = "0.4", default-features = false }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 async-compression = { version = "0.4", features = ["tokio", "gzip"] }
 time = { version = "0.3", features = ["formatting", "local-offset", "macros"] }
+mimalloc = { version = "0.1", default-features = false }

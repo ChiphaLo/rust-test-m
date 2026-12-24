@@ -29,6 +29,7 @@ ORIGIN = int(os.environ.get("ORIGIN_PORT", "18081"))
 DURATION = int(os.environ.get("DURATION", "5"))
 THREADS = int(os.environ.get("THREADS", "4"))
 ROUNDS = int(os.environ.get("ROUNDS", "2"))
+ONLY = [x for x in os.environ.get("ONLY", "").split(",") if x]
 UUID = "b831381d-6324-4d53-ad4f-8cda48b30811"
 PW = "e2e-password"
 SS22 = "ABEiM0RVZneImaq7zN3u/w=="  # 16-byte key for 2022-blake3-aes-128-gcm
@@ -211,7 +212,7 @@ def main():
     h.start_fixtures()
     origin = subprocess.Popen([ORIGIN_BIN, f"127.0.0.1:{ORIGIN}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     mh = start_mihomo()
-    ns = nodes()
+    ns = [n for n in nodes() if not ONLY or n[0] in ONLY]
     ok = True
     report = {"connectivity": {}, "speed": {}}
     try:
