@@ -1,4 +1,22 @@
+//! mihomo `vmess`, `vless`, `trojan` and `x365` outbounds with their v2ray
+//! transports (tcp, ws / httpupgrade, http, h2, grpc, xhttp).
+
+pub mod common;
+mod convert_data;
+pub mod datagram;
+pub mod ech;
+pub mod proto_stream;
+pub mod ss;
+pub mod stack;
+pub mod transport;
+pub mod trojan;
+pub mod vless;
+pub mod vless_enc;
+pub mod vmess;
+pub mod x365;
+mod wakers;
+
 use proxy_core::outbound::ParseFn;
 
 /// mihomo `type:` values handled by this crate.
-pub const TYPES: &[(&str, ParseFn)] = &[];
+pub const TYPES: &[(&str, ParseFn)] = &[("vmess", vmess::parse), ("vless", vless::parse), ("trojan", trojan::parse), ("x365", x365::parse)];

@@ -9,3 +9,22 @@ proxy-core.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 async-trait.workspace = true
+futures.workspace = true
+log.workspace = true
+rand.workspace = true
+base64.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+aes-gcm.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+rustls-pki-types.workspace = true
+h2.workspace = true
+http.workspace = true
+quinn.workspace = true
+quinn-proto = { version = "0.11", default-features = false, features = ["rustls-ring", "log"] }
+ring.workspace = true
+hex.workspace = true
+parking_lot.workspace = true
+socket2.workspace = true
+smoltcp = { version = "0.12", default-features = false, features = ["std", "log", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-udp", "async", "socket-tcp-cubic", "socket-tcp-reno"] }

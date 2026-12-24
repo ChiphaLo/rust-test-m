@@ -3,9 +3,50 @@ name = "proxy-ss"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Shadowsocks (AEAD, 2022, stream, none; UDP, UoT, plugins) and Snell outbounds"
 
 [dependencies]
 proxy-core.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 async-trait.workspace = true
+futures.workspace = true
+rand.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+ring.workspace = true
+base64.workspace = true
+md-5.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+blake3.workspace = true
+aes = { workspace = true, features = ["hazmat"] }
+aes-gcm.workspace = true
+chacha20poly1305 = { version = "0.10", features = ["reduced-round"] }
+chacha20.workspace = true
+ctr.workspace = true
+cfb-mode.workspace = true
+ccm = "0.5"
+aes-gcm-siv = "0.11"
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+deoxys = "0.1"
+ascon-aead = "0.4"
+ghash = "0.5"
+poly1305 = "0.8"
+aegis = { version = "0.9", default-features = false, features = ["pure-rust", "std"] }
+kcp = "0.6"
+reed-solomon-erasure = "6"
+snap = "1"
+blowfish = "0.9"
+twofish = "0.7"
+cast5 = "0.11"
+des = "0.8"
+salsa20 = "0.10"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+crc32fast = "1"
+socket2.workspace = true
+
+[dev-dependencies]
+libc.workspace = true
