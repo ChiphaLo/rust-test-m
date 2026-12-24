@@ -163,3 +163,32 @@ async fn anytls_security_modes() {
         drop(srv);
     }
 }
+
+fn open_fds() -> usize {
+    std::fs::read_dir("/proc/self/fd").map(|d| d.count()).unwrap_or(0)
+}
+
+/// Regression: a dropped node used to keep its idle sessions (and their TLS
+/// connections) alive forever, because the writer task held the session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn anytls_dropped_node_releases_sessions() {
+    let (srv, port) = server("");
+    let echo = tcp_echo().await;
+    let before = open_fds();
+    for _ in 0..30 {
+        let ob = outbound(&client(port, ""));
+        check_tcp(&ob, echo, 1000).await;
+        drop(ob);
+    }
+    let mut after = open_fds();
+    for _ in 0..50 {
+        if after <= before + 5 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        after = open_fds();
+    }
+    assert!(after <= before + 5, "fds before {before}, after 30 dropped nodes {after}");
+    drop(srv);
+}

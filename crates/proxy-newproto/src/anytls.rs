@@ -166,13 +166,35 @@ struct Session {
     streams: Mutex<HashMap<u32, (mpsc::Sender<Bytes>, Arc<StreamState>)>>,
     next_sid: AtomicU32,
     closed: AtomicBool,
-    close_notify: Notify,
+    close_notify: Arc<Notify>,
     peer_version: AtomicU8,
     buffering: AtomicBool,
     syn_timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
     idle_since: Mutex<Instant>,
     reader: Mutex<Option<tokio::task::AbortHandle>>,
     client: Weak<ClientInner>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(t) = self.syn_timer.get_mut().take() {
+            t.abort();
+        }
+        if let Some(r) = self.reader.get_mut().take() {
+            r.abort();
+        }
+        self.close_notify.notify_one();
+    }
+}
+
+impl Drop for ClientInner {
+    // The node is gone: nothing can reuse its idle sessions any more.
+    fn drop(&mut self) {
+        let idle: Vec<_> = self.idle.get_mut().drain(..).collect();
+        for s in idle {
+            s.close();
+        }
+    }
 }
 
 impl Session {
@@ -446,17 +468,15 @@ impl Writer {
     }
 }
 
-async fn writer_task(mut wr: Writer, mut rx: mpsc::Receiver<WMsg>, sess: Weak<Session>) {
-    let notify = match sess.upgrade() {
-        Some(s) => s,
-        None => return,
-    };
+// Holds no strong reference to the session: the session is owned by its
+// streams and the idle pool, and dropping it ends both tasks.
+async fn writer_task(mut wr: Writer, mut rx: mpsc::Receiver<WMsg>, notify: Arc<Notify>, sess: Weak<Session>) {
     let res: io::Result<()> = async {
         loop {
             let msg = tokio::select! {
                 biased;
                 m = rx.recv() => m,
-                _ = notify.close_notify.notified() => {
+                _ = notify.notified() => {
                     // drain what was queued before the close (e.g. FIN)
                     while let Ok(WMsg::Write(b, buffered)) = rx.try_recv() {
                         wr.write_conn(b, buffered).await?;
@@ -488,7 +508,6 @@ async fn writer_task(mut wr: Writer, mut rx: mpsc::Receiver<WMsg>, sess: Weak<Se
         }
     }
     .await;
-    drop(notify);
     if res.is_err() {
         if let Some(s) = sess.upgrade() {
             s.close();
@@ -703,7 +722,7 @@ impl ClientInner {
             streams: Mutex::new(HashMap::new()),
             next_sid: AtomicU32::new(0),
             closed: AtomicBool::new(false),
-            close_notify: Notify::new(),
+            close_notify: Arc::new(Notify::new()),
             peer_version: AtomicU8::new(0),
             buffering: AtomicBool::new(true),
             syn_timer: Mutex::new(None),
@@ -715,7 +734,7 @@ impl ClientInner {
         let settings = format!("v=2\nclient={}\npadding-md5={}", cfg.client_meta, pf.md5);
         sess.send_ctrl(frame(CMD_SETTINGS, 0, settings.as_bytes()), true);
         let wr = Writer { w, buffer: Vec::new(), pkt: 0, send_padding: true, client: Arc::downgrade(self), fallback_padding: pf };
-        tokio::spawn(writer_task(wr, rx, Arc::downgrade(&sess)));
+        tokio::spawn(writer_task(wr, rx, sess.close_notify.clone(), Arc::downgrade(&sess)));
         let h = tokio::spawn(reader_task(r, Arc::downgrade(&sess)));
         *sess.reader.lock() = Some(h.abort_handle());
         Ok(sess)

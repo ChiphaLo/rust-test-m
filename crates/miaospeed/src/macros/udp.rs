@@ -172,6 +172,15 @@ struct StunConn {
     remote: SocketAddr,
     other: Option<SocketAddr>,
     rx: Mutex<mpsc::Receiver<Parsed>>,
+    // The receive loop holds a reference to `conn`; stop it with the test so
+    // the association (and its sockets) is released.
+    recv_task: tokio::task::AbortHandle,
+}
+
+impl Drop for StunConn {
+    fn drop(&mut self) {
+        self.recv_task.abort();
+    }
 }
 
 async fn resolve_udp4(host_port: &str) -> Result<SocketAddr, String> {
@@ -199,7 +208,7 @@ async fn connect(conn: Arc<dyn Datagram>, addr_str: &str) -> Result<StunConn, St
     let remote = resolve_udp4(addr_str).await?;
     let (tx, rx) = mpsc::channel::<Parsed>(1);
     let c2 = conn.clone();
-    tokio::spawn(async move {
+    let recv_task = tokio::spawn(async move {
         let mut buf = vec![0u8; 1024];
         loop {
             let n = match c2.recv_from(&mut buf).await {
@@ -211,9 +220,10 @@ async fn connect(conn: Arc<dyn Datagram>, addr_str: &str) -> Result<StunConn, St
                 return;
             }
         }
-    });
+    })
+    .abort_handle();
     let local = conn.local_addr().map(|a| go_addr_string(&a)).unwrap_or_default();
-    Ok(StunConn { conn, local, remote, other: None, rx: Mutex::new(rx) })
+    Ok(StunConn { conn, local, remote, other: None, rx: Mutex::new(rx), recv_task })
 }
 
 impl StunConn {
@@ -378,6 +388,32 @@ pub async fn run(proxy: &ArcVendor, stun_url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Idle;
+    #[async_trait::async_trait]
+    impl Datagram for Idle {
+        async fn send_to(&self, b: &[u8], _: &Address) -> std::io::Result<usize> {
+            Ok(b.len())
+        }
+        async fn recv_from(&self, _: &mut [u8]) -> std::io::Result<(usize, Address)> {
+            std::future::pending().await
+        }
+    }
+
+    /// Regression: the receive loop used to keep the association alive after
+    /// the test, leaking two proxy connections per tested node.
+    #[tokio::test]
+    async fn stun_conn_releases_association() {
+        let d: Arc<dyn Datagram> = Arc::new(Idle);
+        let c = connect(d.clone(), "127.0.0.1:3478").await.unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(Arc::strong_count(&d), 3);
+        drop(c);
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(Arc::strong_count(&d), 1);
+    }
 
     #[test]
     fn cutset() {
