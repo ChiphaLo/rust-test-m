@@ -807,9 +807,18 @@ impl<S: AsyncWrite + Unpin> ServerWriter<S> {
 pub async fn spawn_server(cfg: ServerConfig, errors: Arc<std::sync::atomic::AtomicUsize>) -> io::Result<u16> {
     use std::sync::atomic::Ordering;
     let srv = Server::new(&cfg)?;
-    let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let port = tcp.local_addr()?.port();
-    let udp = Arc::new(tokio::net::UdpSocket::bind(("127.0.0.1", port)).await?);
+    // TCP and UDP have independent ephemeral port spaces. Keep both sockets
+    // bound once we find a common port; never retry a running test case.
+    let mut remaining = 32;
+    let (tcp, udp, port) = loop {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = tcp.local_addr()?.port();
+        match tokio::net::UdpSocket::bind(("127.0.0.1", port)).await {
+            Ok(udp) => break (tcp, Arc::new(udp), port),
+            Err(e) if e.kind() == io::ErrorKind::AddrInUse && remaining > 1 => remaining -= 1,
+            Err(e) => return Err(e),
+        }
+    };
     let s2 = srv.clone();
     let e2 = errors.clone();
     tokio::spawn(async move {

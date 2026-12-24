@@ -16,7 +16,7 @@ pub mod vless;
 pub mod vless_enc;
 pub mod vmess;
 pub mod x365;
-mod wakers;
+use proxy_core::wakers;
 
 use proxy_core::outbound::ParseFn;
 

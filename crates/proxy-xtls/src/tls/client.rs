@@ -588,6 +588,7 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
                 hash_alg: sess.suite.hash,
                 wbuf: Vec::with_capacity(WRITE_CHUNK + 1024),
                 wpos: 0,
+                waiters: Default::default(),
                 hs_pending: Vec::new(),
                 read_eof: false,
                 close_sent: false,
@@ -775,6 +776,7 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         hash_alg: suite.hash,
         wbuf: Vec::with_capacity(WRITE_CHUNK + 1024),
         wpos: 0,
+        waiters: Default::default(),
         hs_pending: pending_hs,
         read_eof: false,
         close_sent: false,
@@ -857,6 +859,7 @@ pub struct TlsStream<S> {
     hash_alg: HashAlg,
     wbuf: Vec<u8>,
     wpos: usize,
+    waiters: proxy_core::wakers::Waiters,
     hs_pending: Vec<u8>,
     read_eof: bool,
     close_sent: bool,
@@ -970,6 +973,11 @@ impl<S> TlsStream<S> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
     fn poll_flush_wbuf(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = self.poll_drain_inner(cx);
+        self.waiters.track(cx, result)
+    }
+
+    fn poll_drain_inner(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         while self.wpos < self.wbuf.len() {
             let n = ready!(Pin::new(&mut self.io).poll_write(cx, &self.wbuf[self.wpos..]))?;
             if n == 0 {

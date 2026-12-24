@@ -276,6 +276,7 @@ pub struct VlessStream {
     write_uuid: Option<[u8; 16]>,
     out_tls: Vec<u8>,
     out_tls_pos: usize,
+    waiters: proxy_core::wakers::Waiters,
     switch_direct_after_tls: bool,
     out_raw: Vec<u8>,
     out_raw_pos: usize,
@@ -304,6 +305,7 @@ impl VlessStream {
             write_uuid: Some(uuid),
             out_tls: Vec::new(),
             out_tls_pos: 0,
+            waiters: Default::default(),
             switch_direct_after_tls: false,
             out_raw: Vec::new(),
             out_raw_pos: 0,
@@ -329,6 +331,11 @@ impl VlessStream {
     }
 
     fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = self.poll_drain_inner(cx);
+        self.waiters.track(cx, result)
+    }
+
+    fn poll_drain_inner(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         while self.out_tls_pos < self.out_tls.len() {
             let n = ready!(Pin::new(&mut self.inner).poll_write(cx, &self.out_tls[self.out_tls_pos..]))?;
             if n == 0 {
