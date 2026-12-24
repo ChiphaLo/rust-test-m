@@ -896,20 +896,53 @@ pub async fn upload_chunked(
     chunk.extend_from_slice(format!("{:x}\r\n", pattern.len()).as_bytes());
     chunk.extend_from_slice(pattern);
     chunk.extend_from_slice(b"\r\n");
+    let (mut rd, mut wr) = tokio::io::split(&mut c.io);
     let w = async {
-        c.io.write_all(head.as_bytes()).await?;
-        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        wr.write_all(head.as_bytes()).await?;
+        // time.NewTicker: the first chunk goes out after one period
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_millis(10), Duration::from_millis(10));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
             if stop.load(Ordering::Relaxed) {
                 return Ok::<(), io::Error>(());
             }
-            c.io.write_all(&chunk).await?;
+            wr.write_all(&chunk).await?;
             counter.fetch_add(pattern.len() as u64, Ordering::Relaxed);
         }
     };
-    match tokio::time::timeout_at(deadline.into(), w).await {
+    // Go's RoundTrip returns as soon as the server answers (an early 403, a
+    // 413 ...) and the caller then closes the body pipe, so nothing more is
+    // sent or counted on this request.
+    let r = async {
+        let mut buf = [0u8; 4096];
+        let mut seen: Vec<u8> = Vec::new();
+        loop {
+            let n = rd.read(&mut buf).await?;
+            if n == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected EOF"));
+            }
+            seen.extend_from_slice(&buf[..n]);
+            while let Some(end) = seen.windows(4).position(|x| x == b"\r\n\r\n") {
+                // interim 1xx responses are skipped, as net/http does
+                let interim = seen.len() >= 10 && seen.starts_with(b"HTTP/") && seen[9] == b'1' && !seen[9..].starts_with(b"101");
+                if !interim {
+                    return Ok::<(), io::Error>(());
+                }
+                seen.drain(..end + 4);
+            }
+            if seen.len() > 64 * 1024 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "malformed HTTP response"));
+            }
+        }
+    };
+    let both = async {
+        tokio::select! {
+            r = w => r,
+            r = r => r,
+        }
+    };
+    match tokio::time::timeout_at(deadline.into(), both).await {
         Ok(r) => r,
         Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "context deadline exceeded")),
     }

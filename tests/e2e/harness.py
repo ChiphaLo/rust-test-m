@@ -216,6 +216,20 @@ class Origin(BaseHTTPRequestHandler):
     def do_POST(self):
         te = self.headers.get("Transfer-Encoding", "")
         total = 0
+        if self.path.startswith("/up403"):
+            # answer before reading the body, then keep draining it
+            self.send_response(403)
+            self.send_header("Content-Length", "9")
+            self.end_headers()
+            self.wfile.write(b"forbidden")
+            self.wfile.flush()
+            try:
+                while self.rfile.read(65536):
+                    pass
+            except Exception:
+                pass
+            self.close_connection = True
+            return
         try:
             if "chunked" in te:
                 while True:
@@ -356,6 +370,17 @@ UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 VOLATILE_PAYLOAD_KEYS = {"Value", "Values", "Max", "Average", "Speeds", "TimeElapsed"}
 
 
+def coarse(o):
+    """Throughput reduced to whether it is above 1 MB/s."""
+    if isinstance(o, dict):
+        return {k: (("fast" if o[k] >= 1e6 else "slow") if k in VOLATILE_PAYLOAD_KEYS and isinstance(o[k], (int, float)) else coarse(o[k])) for k in o}
+    if isinstance(o, list):
+        return [coarse(x) for x in o]
+    if isinstance(o, (int, float)) and not isinstance(o, bool):
+        return "fast" if o >= 1e6 else "slow"
+    return o
+
+
 def norm_payload(typ, payload, loose):
     if payload == "":
         return ""
@@ -363,6 +388,8 @@ def norm_payload(typ, payload, loose):
         v = json.loads(payload)
     except Exception:
         return payload
+    if ("coarse:" + typ) in loose:
+        return coarse(v)
     if typ in loose:
         def strip(o):
             if isinstance(o, dict):
@@ -506,6 +533,11 @@ def scenarios():
     S.append(("upload-disabled", dict(req=make_request([("USPEED_AVERAGE", ""), ("USPEED_PER_SECOND", "")], [("socks", SOCKS_NODE)]))))
     S.append(("upload-enabled", dict(req=make_request([("USPEED_AVERAGE", ""), ("USPEED_MAX", ""), ("USPEED_PER_SECOND", ""), ("TEST_PING_RTT", "")], [("socks", SOCKS_NODE)], uduration=3),
                                      server="upload", loose={"USPEED_AVERAGE", "USPEED_MAX", "USPEED_PER_SECOND", "TEST_PING_RTT"})))
+    # an upload URL that refuses at once: Go stops counting when the response
+    # arrives, so the speed is near 0
+    S.append(("upload-403", dict(req=make_request([("USPEED_AVERAGE", ""), ("USPEED_MAX", "")], [("socks", SOCKS_NODE)], uduration=3,
+                                                  upload=f"http://127.0.0.1:{HTTP_PORT}/up403"),
+                                 server="upload", loose={"coarse:USPEED_AVERAGE", "coarse:USPEED_MAX"})))
     S.append(("upload-api2", dict(req=make_request([("USPEED_AVERAGE", "")], [("socks", SOCKS_NODE)], api=2), server="upload")))
     S.append(("tls-server", dict(req=make_request([("TEST_HTTP_CODE", "")], [("socks", SOCKS_NODE)]), server="mtls", tls=True)))
     S.append(("custom-path-ok", dict(req=make_request([("TEST_HTTP_CODE", "")], [("socks", SOCKS_NODE)]), server="path", path="/custom")))
