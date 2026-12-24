@@ -1,0 +1,5 @@
+target/
+/targets/
+*.log
+__pycache__/
+/embeded/

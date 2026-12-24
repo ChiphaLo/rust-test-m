@@ -1,0 +1,112 @@
+name: build and releases
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - '*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
+    steps:
+      # This repository uses SHA-256 object names, which actions/checkout cannot
+      # fetch. Check out exactly the commit that triggered the run; tags are
+      # fetched by the clone for git describe.
+      - name: checkout
+        env:
+          TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git() { command git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" "$@"; }
+          git clone --no-checkout "https://github.com/${{ github.repository }}.git" .
+          git checkout --detach "$SHA"
+          git log -1 --format='%H %s'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: install zig and cargo-zigbuild
+        run: pip install ziglang cargo-zigbuild
+
+      # Same secrets as upstream's workflow, so a binary built here accepts the
+      # same signed requests and serves the same embedded certificates.
+      - name: embed build token and TLS pairs
+        env:
+          MIAOSPEED_CRT: ${{ secrets.MIAOSPEED_CRT }}
+          MIAOSPEED_KEY: ${{ secrets.MIAOSPEED_KEY }}
+          KOIPY_TLS_CRT: ${{ secrets.KOIPY_TLS_CRT }}
+          KOIPY_TLS_KEY: ${{ secrets.KOIPY_TLS_KEY }}
+          MS_BUILDTOKEN: ${{ secrets.MS_BUILDTOKEN }}
+        run: |
+          mkdir -p embeded/tls
+          if [ -n "$MIAOSPEED_CRT" ] && [ -n "$MIAOSPEED_KEY" ]; then
+            printf '%s\n' "$MIAOSPEED_CRT" > embeded/tls/miaoko.crt
+            printf '%s\n' "$MIAOSPEED_KEY" > embeded/tls/miaoko.key
+          fi
+          if [ -n "$KOIPY_TLS_CRT" ] && [ -n "$KOIPY_TLS_KEY" ]; then
+            printf '%s\n' "$KOIPY_TLS_CRT" > embeded/tls/miaospeed_tls.crt
+            printf '%s\n' "$KOIPY_TLS_KEY" > embeded/tls/miaospeed_tls.key
+          fi
+          if ! ls embeded/tls/*.crt >/dev/null 2>&1; then
+            echo "::error::no TLS certificate: set MIAOSPEED_CRT/MIAOSPEED_KEY or KOIPY_TLS_CRT/KOIPY_TLS_KEY"
+            exit 1
+          fi
+          if [ -z "$MS_BUILDTOKEN" ]; then
+            echo "::error::MS_BUILDTOKEN is not set"
+            exit 1
+          fi
+          # upstream writes it with echo, so the key ends in a newline
+          echo "$MS_BUILDTOKEN" > embeded/BUILDTOKEN.key
+
+      - name: build
+        run: |
+          VERSION=$(git describe --tags --abbrev=0 2>/dev/null || echo Unknown)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          export MIAOSPEED_VERSION="$VERSION"
+          export MIAOSPEED_COMMIT=$(git rev-parse --short HEAD)
+          export MIAOSPEED_COMPILATIONTIME=$(date -u '+%Y-%m-%d_%I:%M:%S%p(UTC%:z)')
+          export MIAOSPEED_MIHOMO_VERSION=v1.19.30
+          export MIAOSPEED_BUILD_TOKEN_FILE="$PWD/embeded/BUILDTOKEN.key"
+          export MIAOSPEED_TLS_DIR="$PWD/embeded/tls"
+          cargo zigbuild --release --target ${{ matrix.target }} -p miaospeed
+          mkdir -p bin
+          cp target/${{ matrix.target }}/release/miaospeed bin/miaospeed-linux-${{ matrix.arch }}
+          chmod +x bin/miaospeed-linux-${{ matrix.arch }}
+          tar -czf bin/miaospeed-linux-${{ matrix.arch }}-$VERSION.tar.gz -C bin miaospeed-linux-${{ matrix.arch }} -C .. LICENSE
+          rm bin/miaospeed-linux-${{ matrix.arch }}
+          rm -rf embeded
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.arch }}
+          path: ./bin/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    runs-on: ubuntu-latest
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          path: ./bin
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: ./bin/*
+          tag_name: ${{ github.ref_name }}

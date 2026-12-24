@@ -1,0 +1,570 @@
+{
+ "connectivity": {
+  "ss-aes128gcm": {
+   "go": {
+    "ProxyInfo": {
+     "Name": "ss-aes128gcm",
+     "Address": "127.0.0.1:21000",
+     "Type": "Shadowsocks"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "rust": {
+    "ProxyInfo": {
+     "Name": "ss-aes128gcm",
+     "Address": "127.0.0.1:21000",
+     "Type": "Shadowsocks"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "match": true
+  },
+  "ss-2022": {
+   "go": {
+    "ProxyInfo": {
+     "Name": "ss-2022",
+     "Address": "127.0.0.1:21001",
+     "Type": "Shadowsocks"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "rust": {
+    "ProxyInfo": {
+     "Name": "ss-2022",
+     "Address": "127.0.0.1:21001",
+     "Type": "Shadowsocks"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "match": true
+  },
+  "ss-chacha": {
+   "go": {
+    "ProxyInfo": {
+     "Name": "ss-chacha",
+     "Address": "127.0.0.1:21002",
+     "Type": "Shadowsocks"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "rust": {
+    "ProxyInfo": {
+     "Name": "ss-chacha",
+     "Address": "127.0.0.1:21002",
+     "Type": "Shadowsocks"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "match": true
+  },
+  "vmess-tcp": {
+   "go": {
+    "ProxyInfo": {
+     "Name": "vmess-tcp",
+     "Address": "127.0.0.1:21003",
+     "Type": "Vmess"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "rust": {
+    "ProxyInfo": {
+     "Name": "vmess-tcp",
+     "Address": "127.0.0.1:21003",
+     "Type": "Vmess"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "match": true
+  },
+  "vmess-ws-tls": {
+   "go": {
+    "ProxyInfo": {
+     "Name": "vmess-ws-tls",
+     "Address": "127.0.0.1:21004",
+     "Type": "Vmess"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "rust": {
+    "ProxyInfo": {
+     "Name": "vmess-ws-tls",
+     "Address": "127.0.0.1:21004",
+     "Type": "Vmess"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "match": true
+  },
+  "vless-tls": {
+   "go": {
+    "ProxyInfo": {
+     "Name": "vless-tls",
+     "Address": "127.0.0.1:21005",
+     "Type": "Vless"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "rust": {
+    "ProxyInfo": {
+     "Name": "vless-tls",
+     "Address": "127.0.0.1:21005",
+     "Type": "Vless"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "match": true
+  },
+  "trojan-tls": {
+   "go": {
+    "ProxyInfo": {
+     "Name": "trojan-tls",
+     "Address": "127.0.0.1:21006",
+     "Type": "Trojan"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "rust": {
+    "ProxyInfo": {
+     "Name": "trojan-tls",
+     "Address": "127.0.0.1:21006",
+     "Type": "Trojan"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "match": true
+  },
+  "trojan-grpc": {
+   "go": {
+    "ProxyInfo": {
+     "Name": "trojan-grpc",
+     "Address": "127.0.0.1:21011",
+     "Type": "Trojan"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "rust": {
+    "ProxyInfo": {
+     "Name": "trojan-grpc",
+     "Address": "127.0.0.1:21011",
+     "Type": "Trojan"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "match": true
+  },
+  "hysteria2": {
+   "go": {
+    "ProxyInfo": {
+     "Name": "hysteria2",
+     "Address": "127.0.0.1:21007",
+     "Type": "Hysteria2"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "rust": {
+    "ProxyInfo": {
+     "Name": "hysteria2",
+     "Address": "127.0.0.1:21007",
+     "Type": "Hysteria2"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "match": true
+  },
+  "tuic-v5": {
+   "go": {
+    "ProxyInfo": {
+     "Name": "tuic-v5",
+     "Address": "127.0.0.1:21008",
+     "Type": "Tuic"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "rust": {
+    "ProxyInfo": {
+     "Name": "tuic-v5",
+     "Address": "127.0.0.1:21008",
+     "Type": "Tuic"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "match": true
+  },
+  "anytls": {
+   "go": {
+    "ProxyInfo": {
+     "Name": "anytls",
+     "Address": "127.0.0.1:21009",
+     "Type": "AnyTLS"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "rust": {
+    "ProxyInfo": {
+     "Name": "anytls",
+     "Address": "127.0.0.1:21009",
+     "Type": "AnyTLS"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "match": true
+  },
+  "snell-v3": {
+   "go": {
+    "ProxyInfo": {
+     "Name": "snell-v3",
+     "Address": "127.0.0.1:21010",
+     "Type": "Snell"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "rust": {
+    "ProxyInfo": {
+     "Name": "snell-v3",
+     "Address": "127.0.0.1:21010",
+     "Type": "Snell"
+    },
+    "ok": true,
+    "rtt_ms": 1,
+    "codes": [
+     204,
+     204,
+     204
+    ],
+    "loss": 0,
+    "nat": "FullCone"
+   },
+   "match": true
+  }
+ },
+ "speed": {
+  "ss-aes128gcm": {
+   "go": {
+    "MBps": 3117.1,
+    "cpu_s_per_GB": 0.441,
+    "peak_rss_mb": 52.6
+   },
+   "rust": {
+    "MBps": 3563.6,
+    "cpu_s_per_GB": 0.283,
+    "peak_rss_mb": 15.9
+   }
+  },
+  "ss-2022": {
+   "go": {
+    "MBps": 3690.8,
+    "cpu_s_per_GB": 0.344,
+    "peak_rss_mb": 52.6
+   },
+   "rust": {
+    "MBps": 3941.4,
+    "cpu_s_per_GB": 0.262,
+    "peak_rss_mb": 16.4
+   }
+  },
+  "ss-chacha": {
+   "go": {
+    "MBps": 2046.2,
+    "cpu_s_per_GB": 0.774,
+    "peak_rss_mb": 52.6
+   },
+   "rust": {
+    "MBps": 2201.8,
+    "cpu_s_per_GB": 0.647,
+    "peak_rss_mb": 16.5
+   }
+  },
+  "vmess-tcp": {
+   "go": {
+    "MBps": 2901.1,
+    "cpu_s_per_GB": 0.45,
+    "peak_rss_mb": 52.6
+   },
+   "rust": {
+    "MBps": 3269.7,
+    "cpu_s_per_GB": 0.294,
+    "peak_rss_mb": 16.5
+   }
+  },
+  "vmess-ws-tls": {
+   "go": {
+    "MBps": 2228.9,
+    "cpu_s_per_GB": 0.655,
+    "peak_rss_mb": 52.6
+   },
+   "rust": {
+    "MBps": 2451.1,
+    "cpu_s_per_GB": 0.483,
+    "peak_rss_mb": 17.1
+   }
+  },
+  "vless-tls": {
+   "go": {
+    "MBps": 3246.9,
+    "cpu_s_per_GB": 0.42,
+    "peak_rss_mb": 52.9
+   },
+   "rust": {
+    "MBps": 3459.6,
+    "cpu_s_per_GB": 0.343,
+    "peak_rss_mb": 17.4
+   }
+  },
+  "trojan-tls": {
+   "go": {
+    "MBps": 3167.1,
+    "cpu_s_per_GB": 0.411,
+    "peak_rss_mb": 52.9
+   },
+   "rust": {
+    "MBps": 3464.8,
+    "cpu_s_per_GB": 0.314,
+    "peak_rss_mb": 17.4
+   }
+  },
+  "trojan-grpc": {
+   "go": {
+    "MBps": 640.6,
+    "cpu_s_per_GB": 1.845,
+    "peak_rss_mb": 78.8
+   },
+   "rust": {
+    "MBps": 1078.7,
+    "cpu_s_per_GB": 0.775,
+    "peak_rss_mb": 26.6
+   }
+  },
+  "hysteria2": {
+   "go": {
+    "MBps": 516.5,
+    "cpu_s_per_GB": 2.637,
+    "peak_rss_mb": 83.5
+   },
+   "rust": {
+    "MBps": 744.8,
+    "cpu_s_per_GB": 1.173,
+    "peak_rss_mb": 28.3
+   }
+  },
+  "tuic-v5": {
+   "go": {
+    "MBps": 533.0,
+    "cpu_s_per_GB": 2.601,
+    "peak_rss_mb": 83.5
+   },
+   "rust": {
+    "MBps": 755.8,
+    "cpu_s_per_GB": 1.167,
+    "peak_rss_mb": 29.8
+   }
+  },
+  "anytls": {
+   "go": {
+    "MBps": 2812.0,
+    "cpu_s_per_GB": 0.539,
+    "peak_rss_mb": 83.5
+   },
+   "rust": {
+    "MBps": 3056.4,
+    "cpu_s_per_GB": 0.427,
+    "peak_rss_mb": 44.1
+   }
+  },
+  "snell-v3": {
+   "go": {
+    "MBps": 3195.9,
+    "cpu_s_per_GB": 0.426,
+    "peak_rss_mb": 83.5
+   },
+   "rust": {
+    "MBps": 3577.1,
+    "cpu_s_per_GB": 0.292,
+    "peak_rss_mb": 44.1
+   }
+  }
+ }
+}

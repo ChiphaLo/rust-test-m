@@ -1,0 +1,43 @@
+[package]
+name = "proxy-xtls"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+proxy-core.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+async-trait.workspace = true
+rand.workspace = true
+log.workspace = true
+base64.workspace = true
+hex.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+hkdf.workspace = true
+aes.workspace = true
+aes-gcm.workspace = true
+blake3.workspace = true
+x25519-dalek.workspace = true
+ring.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+rustls-pki-types.workspace = true
+ml-kem = "0.3.8"
+brotli-decompressor = "4"
+miniz_oxide = "0.8"
+
+[dev-dependencies]
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
+tokio-rustls.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+sha2.workspace = true
+hex.workspace = true
+proxy-core.workspace = true
+base64.workspace = true
+x25519-dalek.workspace = true
+rand.workspace = true
+tokio.workspace = true

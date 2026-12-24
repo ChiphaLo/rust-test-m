@@ -1,0 +1,45 @@
+[package]
+name = "proxy-tunnel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Layer-3 tunnel outbounds (WireGuard / AmneziaWG, OpenVPN) on a userspace TCP/IP stack"
+
+[dependencies]
+proxy-core.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+futures.workspace = true
+async-trait.workspace = true
+rand.workspace = true
+log.workspace = true
+base64.workspace = true
+hex.workspace = true
+parking_lot.workspace = true
+ring.workspace = true
+x25519-dalek.workspace = true
+chacha20poly1305.workspace = true
+chacha20.workspace = true
+blake2 = "0.10"
+hmac.workspace = true
+libc.workspace = true
+socket2.workspace = true
+rustls.workspace = true
+rustls-pemfile.workspace = true
+rustls-pki-types.workspace = true
+aes.workspace = true
+ctr.workspace = true
+aes-gcm.workspace = true
+cbc = "0.1"
+sha1.workspace = true
+sha2.workspace = true
+md-5.workspace = true
+smoltcp = { path = "vendor/smoltcp", package = "smoltcp-pt", default-features = false, features = [
+    "std", "log", "medium-ip", "proto-ipv4", "proto-ipv6", "proto-ipv4-fragmentation",
+    "socket-tcp", "socket-udp", "async", "socket-tcp-cubic", "socket-tcp-reno",
+    "fragmentation-buffer-size-65536", "reassembly-buffer-size-65536", "reassembly-buffer-count-4",
+    "assembler-max-segment-count-32",
+] }
+
+[dev-dependencies]
+log.workspace = true

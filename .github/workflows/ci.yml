@@ -1,0 +1,73 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # This repository uses SHA-256 object names, which actions/checkout cannot
+      # fetch. Check out exactly the commit that triggered the run; a pull
+      # request's head (from a fork too) is fetched through refs/pull/N/head.
+      - name: checkout
+        env:
+          TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git() { command git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" "$@"; }
+          git clone --no-checkout "https://github.com/${{ github.repository }}.git" .
+          if [ -n "$PR" ]; then git fetch origin "+refs/pull/$PR/head:refs/remotes/pull/head"; fi
+          git checkout --detach "$SHA"
+          git log -1 --format='%H %s'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: unit tests
+        # interop tests against a real mihomo are #[ignore]d; see tests/e2e/README.md
+        run: cargo test --workspace --release
+
+  static-build:
+    name: static build (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-unknown-linux-musl
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
+    steps:
+      # This repository uses SHA-256 object names, which actions/checkout cannot
+      # fetch. Check out exactly the commit that triggered the run; a pull
+      # request's head (from a fork too) is fetched through refs/pull/N/head.
+      - name: checkout
+        env:
+          TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git() { command git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" "$@"; }
+          git clone --no-checkout "https://github.com/${{ github.repository }}.git" .
+          if [ -n "$PR" ]; then git fetch origin "+refs/pull/$PR/head:refs/remotes/pull/head"; fi
+          git checkout --detach "$SHA"
+          git log -1 --format='%H %s'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: install zig and cargo-zigbuild
+        run: pip install ziglang cargo-zigbuild
+      - name: build
+        run: cargo zigbuild --release --target ${{ matrix.target }} -p miaospeed
+      - name: check static
+        run: file target/${{ matrix.target }}/release/miaospeed | tee /dev/stderr | grep -q "statically linked"
