@@ -20,9 +20,16 @@ jobs:
           - arch: arm64
             target: aarch64-unknown-linux-musl
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      # This repository uses SHA-256 object names, which actions/checkout cannot fetch.
+      - name: checkout
+        env:
+          TOKEN: ${{ github.token }}
+          REF: ${{ github.ref_name }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+            clone --branch "$REF" "https://github.com/${{ github.repository }}.git" .
+          git log -1 --format='%H %s'
 
       - uses: dtolnay/rust-toolchain@stable
         with:
