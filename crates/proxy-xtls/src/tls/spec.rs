@@ -190,6 +190,9 @@ pub struct Hello {
     pub keys: KeyShareKeys,
     pub supports_tls13: bool,
     pub alpn: Vec<String>,
+    /// ECH: the parrot's supported_versions for ClientHelloOuter (the inner
+    /// hello offers TLS 1.3 only, as crypto/tls requires).
+    outer_versions: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy)]
@@ -213,7 +216,7 @@ fn is_ip(name: &str) -> bool {
 }
 
 /// Go `hostnameInSNI`: strip brackets/trailing dot, no IPs.
-fn sni_name(name: &str) -> Option<String> {
+pub(crate) fn sni_name(name: &str) -> Option<String> {
     if name.is_empty() || is_ip(name) {
         return None;
     }
@@ -328,6 +331,7 @@ impl Hello {
             keys,
             supports_tls13: true,
             alpn: opts.alpn.clone(),
+            outer_versions: None,
         })
     }
 
@@ -514,6 +518,7 @@ impl Hello {
             keys,
             supports_tls13,
             alpn: alpn_final,
+            outer_versions: None,
         })
     }
 
@@ -570,6 +575,66 @@ impl Hello {
                 m.extend_from_slice(b);
             }
         }
+        m
+    }
+
+    /// ECH: mark this hello as ClientHelloInner (an `encrypted_client_hello`
+    /// extension of type inner, in place of a GREASE one if the parrot has it).
+    pub fn set_ech_inner(&mut self) {
+        match self.exts.iter_mut().find(|(t, _)| *t == super::ech::EXT_ECH) {
+            Some(e) => e.1 = vec![1],
+            None => self.exts.push((super::ech::EXT_ECH, vec![1])),
+        }
+        if let Some(e) = self.exts.iter_mut().find(|(t, _)| *t == EXT_SUPPORTED_VERSIONS) {
+            let keep: Vec<u16> = e.1[1.min(e.1.len())..]
+                .chunks(2)
+                .filter(|c| c.len() == 2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .filter(|v| is_grease(*v) || *v >= 0x0304)
+                .collect();
+            let trimmed = u16_list_body(&keep, true);
+            if trimmed != e.1 {
+                self.outer_versions = Some(std::mem::replace(&mut e.1, trimmed));
+            }
+        }
+    }
+
+    /// The hello as EncodedClientHelloInner (no header, empty session ID).
+    pub fn encode_inner_for_ech(&mut self) -> Vec<u8> {
+        let sid = std::mem::take(&mut self.session_id);
+        let m = self.encode();
+        self.session_id = sid;
+        m[4..].to_vec()
+    }
+
+    /// The same hello as ClientHelloOuter: another random, the public name
+    /// as SNI and `ech` as the ECH extension body. The hello is unchanged.
+    pub fn encode_outer(&mut self, random: &[u8; 32], public_name: &str, ech: Vec<u8>) -> Vec<u8> {
+        let saved_random = std::mem::replace(&mut self.random, *random);
+        let saved_exts = self.exts.clone();
+        let saved_padding = self.padding;
+        let sni = sni_body(public_name);
+        match self.exts.iter_mut().find(|(t, _)| *t == EXT_SERVER_NAME) {
+            Some(e) => e.1 = sni,
+            None => {
+                self.exts.insert(0, (EXT_SERVER_NAME, sni));
+                if let Some(PaddingKind::Boring(i)) = self.padding {
+                    self.padding = Some(PaddingKind::Boring(i + 1));
+                }
+            }
+        }
+        if let Some(e) = self.exts.iter_mut().find(|(t, _)| *t == super::ech::EXT_ECH) {
+            e.1 = ech;
+        }
+        if let Some(v) = &self.outer_versions {
+            if let Some(e) = self.exts.iter_mut().find(|(t, _)| *t == EXT_SUPPORTED_VERSIONS) {
+                e.1 = v.clone();
+            }
+        }
+        let m = self.encode();
+        self.random = saved_random;
+        self.exts = saved_exts;
+        self.padding = saved_padding;
         m
     }
 

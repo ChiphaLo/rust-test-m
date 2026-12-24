@@ -75,23 +75,12 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     } else if !alpn.iter().any(|a| a == want) {
         return Err(OptError(format!("require alpn {want}")));
     }
-    if let Some(ech) = o.map("ech-opts")? {
-        if ech.flag("enable")? {
-            // ech.go parses the config like mihomo before ECH is used
-            let c = ech.string("config")?;
-            if !c.is_empty() {
-                base64::engine::general_purpose::STANDARD
-                    .decode(c.as_bytes())
-                    .map_err(|e| OptError(format!("base64 decode ech config string failed: {e}")))?;
-            }
-            let _ = ech.string("query-server-name")?;
-            log::warn!("[TrustTunnel]({name}) ech-opts is not supported natively; connecting without ECH");
-        }
-    }
+    let ech = proxy_core::ech::parse(o)?;
     let mut topts = TlsOptions::from_opts(o, "sni")?;
     let tls_host = if topts.server_name.is_empty() { server.clone() } else { topts.server_name.clone() };
     topts.server_name = tls_host.clone();
     topts.alpn = alpn.clone();
+    topts.ech = ech;
     let tls = topts.build()?;
     let authority = proxy_core::addr::join_host_port(&server, port);
     let cfg = Arc::new(Config {
@@ -232,13 +221,15 @@ impl Client {
             cc: quic::cc_factory(&self.cfg.cc, self.cfg.cwnd, &self.cfg.bbr_profile),
             ..Default::default()
         };
-        let mut client = quic::rustls_quic_config(&self.cfg.tls.config, &self.cfg.alpn)?;
+        let server_name = self.cfg.tls.name_for(&self.cfg.tls_host);
+        let base = self.cfg.tls.config_for(server_name).await?;
+        let mut client = quic::rustls_quic_config(&base, &self.cfg.alpn)?;
         client.transport_config(Arc::new(params.transport()));
         let q = quic::connect(quic::DialSpec {
             server: &self.cfg.server,
             port: self.cfg.port,
             dial: &self.cfg.dial,
-            server_name: self.cfg.tls.name_for(&self.cfg.tls_host),
+            server_name,
             client,
             cid_len: 4,
             v2: false,

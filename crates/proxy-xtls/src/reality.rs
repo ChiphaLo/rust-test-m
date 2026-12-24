@@ -145,6 +145,7 @@ pub async fn connect_stream(
         verify_name: server_name.to_string(),
         client_cert: None,
         allow_tls12: false,
+        ech: None,
     };
     let mut hooks = RealityHooks { cfg, auth_key: None, verified: false };
     let stream = handshake(io, &opts, &mut hooks).await?;

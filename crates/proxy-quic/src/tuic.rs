@@ -11,7 +11,6 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use bytes::Bytes;
 use parking_lot::Mutex;
-use quinn::crypto::rustls::QuicClientConfig;
 use quinn::{Connection, Endpoint, SendDatagramError};
 use tokio::sync::mpsc;
 
@@ -54,7 +53,7 @@ struct Cfg {
     host: String,
     port: u16,
     dial: DialOpts,
-    crypto: Arc<QuicClientConfig>,
+    crypto: quic::QuicCrypto,
     params: QuicParams,
     server_name: String,
     auth: Auth,
@@ -85,9 +84,10 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     let dial = DialOpts::from_opts(o)?;
     let token = o.string("token")?;
 
-    util::check_ech(o, &name)?;
+    let ech = util::check_ech(o, &name)?;
     let sni = o.string("sni")?;
     let mut tls = TlsOptions::from_opts(o, "sni")?;
+    tls.ech = ech;
     tls.server_name = if sni.is_empty() { server.clone() } else { sni };
     let alpn = if o.get("alpn").is_some() { tls.alpn.clone() } else { vec!["h3".to_string()] };
 

@@ -188,7 +188,7 @@ pub async fn connect(
             hello.alpn = alpn.unwrap_or_else(|| DEFAULT_ALPN.iter().map(|s| s.to_string()).collect());
         }
     }
-    let opts = ClientOptions { hello, policy: CertPolicy::pki(), verify_name: name.clone(), client_cert: None, allow_tls12: false };
+    let opts = ClientOptions { hello, policy: CertPolicy::pki(), verify_name: name.clone(), client_cert: None, allow_tls12: false, ech: None };
     let mut hooks = JlsHooks { cfg, authenticated: false };
     let stream = handshake(io, &opts, &mut hooks).await?;
     if !hooks.authenticated {

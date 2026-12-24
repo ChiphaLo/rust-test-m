@@ -2071,12 +2071,16 @@ dependencies = [
 name = "proxy-core"
 version = "4.6.0"
 dependencies = [
+ "aes-gcm 0.10.3",
  "async-trait",
  "base64",
  "bytes",
+ "chacha20poly1305",
  "futures",
  "h2",
  "hex",
+ "hkdf 0.12.4",
+ "hmac 0.12.1",
  "http",
  "libc",
  "log",
@@ -2094,6 +2098,7 @@ dependencies = [
  "tokio-tungstenite",
  "uuid",
  "webpki-roots 0.26.11",
+ "x25519-dalek",
  "yaml-rust2",
 ]
 

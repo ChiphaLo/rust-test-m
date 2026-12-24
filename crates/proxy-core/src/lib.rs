@@ -4,6 +4,7 @@
 
 pub mod addr;
 pub mod dialer;
+pub mod ech;
 pub mod direct;
 pub mod opts;
 pub mod outbound;

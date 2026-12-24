@@ -577,7 +577,7 @@ async fn connect_v3(
         hello.utls_alpn = UtlsAlpn::Websocket;
     }
     let client_cert = ClientCert::from_tls_options(opts).map_err(io::Error::from)?.map(Arc::new);
-    let copts = ClientOptions { hello, policy, verify_name: host.to_string(), client_cert, allow_tls12: true };
+    let copts = ClientOptions { hello, policy, verify_name: host.to_string(), client_cert, allow_tls12: true, ech: None };
     let mut hooks = V3Hooks { password: password.to_string() };
     let t = handshake(w, &copts, &mut hooks).await?;
     let (w, _leftover) = t.into_raw();

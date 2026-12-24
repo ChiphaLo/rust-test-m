@@ -115,6 +115,8 @@ pub struct ClientOptions {
     /// Complete the handshake when the server picks TLS 1.2 (ECDHE AEAD
     /// suites); otherwise that is an error.
     pub allow_tls12: bool,
+    /// Encrypted Client Hello: `hello` becomes ClientHelloInner.
+    pub ech: Option<super::ech::EchConfig>,
 }
 
 /// Negotiated parameters.
@@ -263,6 +265,8 @@ struct ParsedServerHello {
     key_share: Option<(u16, Vec<u8>)>,
     hrr_group: Option<u16>,
     cookie: Option<Vec<u8>>,
+    /// Offset in the message of the HRR's ECH confirmation (8 bytes).
+    ech_conf: Option<usize>,
 }
 
 fn parse_server_hello(m: &[u8]) -> io::Result<ParsedServerHello> {
@@ -291,6 +295,7 @@ fn parse_server_hello(m: &[u8]) -> io::Result<ParsedServerHello> {
         key_share: None,
         hrr_group: None,
         cookie: None,
+        ech_conf: None,
     };
     if b.len() < p + 2 {
         return Ok(sh);
@@ -298,6 +303,7 @@ fn parse_server_hello(m: &[u8]) -> io::Result<ParsedServerHello> {
     let elen = u16::from_be_bytes([b[p], b[p + 1]]) as usize;
     p += 2;
     let mut e = b.get(p..p + elen).ok_or_else(bad)?;
+    let mut off = 4 + p; // of `e` inside the message
     while e.len() >= 4 {
         let t = u16::from_be_bytes([e[0], e[1]]);
         let l = u16::from_be_bytes([e[2], e[3]]) as usize;
@@ -323,9 +329,11 @@ fn parse_server_hello(m: &[u8]) -> io::Result<ParsedServerHello> {
                 let cl = u16::from_be_bytes([d[0], d[1]]) as usize;
                 sh.cookie = Some(d.get(2..2 + cl).ok_or_else(bad)?.to_vec());
             }
+            super::ech::EXT_ECH if is_hrr && d.len() == 8 => sh.ech_conf = Some(off + 4),
             _ => {}
         }
         e = &e[4 + l..];
+        off += 4 + l;
     }
     Ok(sh)
 }
@@ -455,7 +463,23 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         return Err(tls_err("tls: the client fingerprint does not offer TLS 1.3"));
     }
     hooks.on_client_hello(&mut hello)?;
-    let ch = hello.encode();
+    let inner_name = super::spec::sni_name(&opts.hello.server_name);
+    let mut ech = match &opts.ech {
+        Some(c) => {
+            hello.set_ech_inner();
+            Some(super::ech::EchState::new(c.clone())?)
+        }
+        None => None,
+    };
+    // With ECH, `ch` is ClientHelloInner (the transcript) and `wire` the
+    // ClientHelloOuter that is sent.
+    let (ch, wire) = match ech.as_mut() {
+        Some(st) => super::ech::outer_hello(&mut hello, st, inner_name.as_deref(), true)?,
+        None => {
+            let ch = hello.encode();
+            (ch.clone(), ch)
+        }
+    };
     let mut hs = Handshaker {
         io,
         rb: RecBuf::new(),
@@ -466,8 +490,8 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         first_encrypted: true,
         server_random: [0; 32],
     };
-    let mut out = Vec::with_capacity(ch.len() + 10);
-    plain_records(&mut out, CT_HANDSHAKE, 0x0301, &ch);
+    let mut out = Vec::with_capacity(wire.len() + 10);
+    plain_records(&mut out, CT_HANDSHAKE, 0x0301, &wire);
     hs.io.write_all(&out).await?;
     hs.transcript.extend_from_slice(&ch);
 
@@ -490,6 +514,19 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         let h1 = suite.hash.hash(&hs.transcript);
         let mut t = vec![254, 0, 0, h1.len() as u8];
         t.extend_from_slice(&h1);
+        if ech.is_some() {
+            // the server shows it took ClientHelloInner by a confirmation in
+            // the HRR's ECH extension
+            let off = sh.ech_conf.ok_or_else(super::ech::rejected)?;
+            let mut z = t.clone();
+            let mut hz = msg.clone();
+            hz[off..off + 8].fill(0);
+            z.extend_from_slice(&hz);
+            let want = super::ech::confirmation(suite.hash, &hello.random, "hrr ech accept confirmation", &z);
+            if !super::crypto::ct_eq(&want, &msg[off..off + 8]) {
+                return Err(super::ech::rejected());
+            }
+        }
         t.extend_from_slice(&msg);
         hs.transcript = t;
         if group != 0 {
@@ -497,10 +534,16 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         } else {
             return Err(tls_err("tls: HelloRetryRequest without key share is not supported"));
         }
-        let ch2 = hello.encode();
-        let mut out = Vec::with_capacity(ch2.len() + 16);
+        let (ch2, wire2) = match ech.as_mut() {
+            Some(st) => super::ech::outer_hello(&mut hello, st, inner_name.as_deref(), false)?,
+            None => {
+                let ch2 = hello.encode();
+                (ch2.clone(), ch2)
+            }
+        };
+        let mut out = Vec::with_capacity(wire2.len() + 16);
         out.extend_from_slice(&[CT_CCS, 3, 3, 0, 1, 1]);
-        plain_records(&mut out, CT_HANDSHAKE, 0x0303, &ch2);
+        plain_records(&mut out, CT_HANDSHAKE, 0x0303, &wire2);
         hs.io.write_all(&out).await?;
         hs.transcript.extend_from_slice(&ch2);
         msg = hs.message().await?;
@@ -508,6 +551,9 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         if sh.random == HRR_RANDOM {
             return Err(tls_err("tls: server sent two HelloRetryRequest messages"));
         }
+    }
+    if sh.version != 0x0304 && ech.is_some() {
+        return Err(super::ech::rejected());
     }
     if sh.version != 0x0304 {
         if sh.version == 0x0303 && opts.allow_tls12 && !hrr {
@@ -568,6 +614,16 @@ pub async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
     let (group, share) = sh.key_share.take().ok_or_else(|| tls_err("tls: server did not send a key share"))?;
     if !hello.keys.has(group) {
         return Err(tls_err("tls: server selected unsupported group"));
+    }
+    if ech.is_some() {
+        let mut z = hs.transcript.clone();
+        let mut shz = msg.clone();
+        shz[4 + 2 + 24..4 + 2 + 32].fill(0);
+        z.extend_from_slice(&shz);
+        let want = super::ech::confirmation(suite.hash, &hello.random, "ech accept confirmation", &z);
+        if !super::crypto::ct_eq(&want, &sh.random[24..32]) {
+            return Err(super::ech::rejected());
+        }
     }
     hs.transcript.extend_from_slice(&msg);
     hs.server_random = sh.random;

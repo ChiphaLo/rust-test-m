@@ -56,6 +56,8 @@ jobs:
           bash crates/proxy-ss/tests/ss2022eih/build.sh
           (cd crates/proxy-tunnel/tests/wgserver && go build -trimpath -o /home/claude/bin/wgserver .)
           (cd crates/proxy-tunnel/tests/lossyrelay && go build -trimpath -o /home/claude/bin/lossyrelay .)
+          (cd crates/proxy-xtls/tests/echserver && go build -trimpath -o /home/claude/bin/echserver .)
+          bash crates/proxy-ss/tests/gostwsserver/build.sh
           /home/claude/bin/mihomo -v
       - name: interop tests
         run: |
@@ -66,21 +68,25 @@ jobs:
           run proxy-newproto interop_mieru
           run proxy-newproto interop_miu
           run proxy-newproto interop_sudoku
+          run proxy-quic interop_ech
           run proxy-quic interop_hysteria2
           run proxy-quic interop_tuic
           run proxy-quicx interop_shadowquic
           run proxy-quicx interop_trusttunnel
           run proxy-ss interop_kcptun
+          run proxy-ss interop_plugins
           run proxy-ss interop_snell
           run proxy-ss interop_ss
           run proxy-ss interop_xtls
           run proxy-ssr ssr_interop
           run proxy-tunnel interop_wireguard
+          run proxy-v2ray interop_ech
           run proxy-v2ray interop_kcp
           run proxy-v2ray interop_vless_enc
           run proxy-v2ray interop_vless_trojan
           run proxy-v2ray interop_vmess
           run proxy-v2ray interop_xhttp
           run proxy-v2ray interop_xtls
+          run proxy-xtls ech_local
           run proxy-xtls interop_modes
           run proxy-xtls interop_vless

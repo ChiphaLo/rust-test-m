@@ -655,7 +655,7 @@ pub fn build_vless_transport(o: &Opts<'_>, st: &StackOptions, x365: bool) -> Opt
         }
         let sni = ds.str("servername")?.unwrap_or_else(|| st.sni.clone());
         if ds.get("ech-opts").is_some() {
-            crate::ech::parse(&ds)?;
+            base.ech = crate::ech::parse(&ds)?;
         }
         let sec = download_security(&ds, &st.security)?;
         if let Some(m) = sec.mode_name() {

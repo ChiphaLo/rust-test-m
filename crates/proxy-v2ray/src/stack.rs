@@ -46,7 +46,7 @@ pub struct StackOptions {
 impl StackOptions {
     pub fn parse(o: &Opts<'_>, server: &str, port: u16, tls: bool, proto: Proto, security: Arc<proxy_xtls::Security>) -> OptResult<StackOptions> {
         let sni_key = if proto == Proto::Trojan { "sni" } else { "servername" };
-        let mut base = TlsOptions::from_opts(o, sni_key)?;
+        let mut base = TlsOptions::from_opts(o, sni_key)?.with_ech_opts(o)?;
         let alpn = if o.get("alpn").is_some() { Some(o.str_list("alpn")?) } else { None };
         let mut sni = base.server_name.clone();
         if proto == Proto::Trojan && sni.is_empty() {

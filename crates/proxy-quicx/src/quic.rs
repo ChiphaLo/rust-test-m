@@ -16,7 +16,8 @@ use quinn::{ClientConfig, Connection, Endpoint, EndpointConfig, TransportConfig}
 use quinn_proto::RttEstimator;
 
 pub fn quic_err(e: impl std::fmt::Display) -> io::Error {
-    io::Error::new(io::ErrorKind::Other, e.to_string())
+    let msg = e.to_string();
+    io::Error::new(io::ErrorKind::Other, proxy_core::ech::go_error_text(&msg).unwrap_or(msg))
 }
 
 /// mihomo `SetCongestionController` names. Unknown names keep the default
@@ -346,7 +347,10 @@ pub fn conn_err(e: quinn::ConnectionError) -> io::Error {
     match e {
         quinn::ConnectionError::TimedOut => io::Error::new(io::ErrorKind::TimedOut, "timeout: no recent network activity"),
         quinn::ConnectionError::LocallyClosed => io::Error::new(io::ErrorKind::NotConnected, "connection closed"),
-        other => io::Error::new(io::ErrorKind::ConnectionAborted, other.to_string()),
+        other => {
+            let msg = other.to_string();
+            io::Error::new(io::ErrorKind::ConnectionAborted, proxy_core::ech::go_error_text(&msg).unwrap_or(msg))
+        }
     }
 }
 

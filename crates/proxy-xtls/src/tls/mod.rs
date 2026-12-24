@@ -4,6 +4,7 @@
 pub mod client;
 pub mod crypto;
 pub mod der;
+pub mod ech;
 pub mod keys;
 pub mod spec;
 pub(crate) mod specs;

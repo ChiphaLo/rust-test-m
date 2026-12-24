@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use bytes::Bytes;
 use parking_lot::Mutex;
-use quinn::crypto::rustls::QuicClientConfig;
 use quinn::{Connection, Endpoint, SendDatagramError, SendStream};
 use tokio::sync::mpsc;
 
@@ -46,7 +45,7 @@ struct Config {
     ports: Vec<u16>,
     hop: Option<(u64, u64)>,
     dial: DialOpts,
-    crypto: Arc<QuicClientConfig>,
+    crypto: quic::QuicCrypto,
     params: QuicParams,
     server_name: String,
     password: String,
@@ -107,10 +106,11 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
         ObfsCfg::None
     };
 
-    util::check_ech(o, &name)?;
+    let ech = util::check_ech(o, &name)?;
     let sni = o.string("sni")?;
     let server_name = if sni.is_empty() { server.clone() } else { sni };
     let mut tls = TlsOptions::from_opts(o, "sni")?;
+    tls.ech = ech;
     tls.server_name = server_name.clone();
     // structure decode keeps a given empty list; sing-quic then falls back to h3
     let mut alpn = tls.alpn.clone();

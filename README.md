@@ -56,6 +56,8 @@ cargo zigbuild --release --target aarch64-unknown-linux-musl -p miaospeed
 
 uTLS 指纹（`client-fingerprint`）、REALITY、Vision、ShadowTLS、Restls、JLS 使用仓库内自带的 TLS 1.3 实现（`crates/proxy-xtls`）。
 
+ECH（`ech-opts`）在 vless、vmess、trojan（含 ws/grpc/xhttp）、AnyTLS、hysteria、hysteria2、tuic、trusttunnel 和 ss 的 v2ray-plugin/gost-plugin 上生效，Vision 的外层 TLS 也支持（含 uTLS 指纹和 HelloRetryRequest）。配置来源与原版相同：`config` 直接给出 ECHConfigList；不给时按 TLS 服务器名（或 `query-server-name`）向系统 DNS（`/etc/resolv.conf`，没有则用 114.114.114.114 和 8.8.8.8）查询 HTTPS 记录。服务端拒绝 ECH 时连接失败，报错 `tls: server rejected ECH`，不会退回明文 SNI。HPKE 支持 DHKEM(X25519, HKDF-SHA256) 搭配 AES-128-GCM、AES-256-GCM、ChaCha20-Poly1305，与 Go crypto/tls 相同。
+
 ## 测试与对比
 
 - 单元测试：`cargo test --workspace --release`。
@@ -101,7 +103,9 @@ uTLS 指纹（`client-fingerprint`）、REALITY、Vision、ShadowTLS、Restls、
 
 ## 已知差异
 
-- 未实现：vless/vmess 的 `tlsmirror` 传输、ECH、xhttp 的 HTTP/3 模式、hysteria v1 的 faketcp。
+- 未实现：vless/vmess 的 `tlsmirror` 传输、xhttp 的 HTTP/3 模式、hysteria v1 的 faketcp。
+- `congestion-controller: bbr` 的 `bbr-profile`（conservative / standard / aggressive）调整启动增益、拥塞窗口增益、启动轮数等参数；quic-go 里依赖发送节奏控制的超调检测（overshoot detection）在 quinn 上无法实现，未包含。
+- 节点里的 `smux` 与原版一样不生效：原版用 yaml.v2 解析节点，嵌套表的类型断言失败，smux 被跳过，这里保持同样的行为。
 - 普通 TLS（rustls）不模仿浏览器指纹：`client-fingerprint` 只在 REALITY、ShadowTLS 等走自带 TLS 实现的路径上生效。
 - `-pprof` 只接受参数，不启动 pprof 服务（Go 专有）。
 - TLS 服务端的 ALPN 只提供 `http/1.1`。

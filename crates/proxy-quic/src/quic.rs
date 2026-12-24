@@ -84,24 +84,59 @@ impl QuicParams {
 }
 
 /// rustls config for QUIC from the standard options.
-pub fn tls_config(
-    tls: &TlsOptions,
-    alpn: &[String],
-    early: bool,
-    sni: bool,
-) -> OptResult<Arc<QuicClientConfig>> {
+pub fn tls_config(tls: &TlsOptions, alpn: &[String], early: bool, sni: bool) -> OptResult<QuicCrypto> {
     let client = tls.build()?;
+    let alpn: Vec<Vec<u8>> = alpn.iter().map(|a| a.as_bytes().to_vec()).collect();
     let mut cfg = (*client.config).clone();
-    cfg.alpn_protocols = alpn.iter().map(|a| a.as_bytes().to_vec()).collect();
+    adjust(&mut cfg, &alpn, sni);
     // mihomo's hysteria/hysteria2/tuic tls.Config has no ClientSessionCache:
     // every handshake is a full one and 0-RTT (DialEarly / reduce-rtt) never
     // actually carries early data. Mirror that.
     let _ = early;
+    let q = QuicClientConfig::try_from(Arc::new(cfg)).map_err(|e| OptError(format!("quic tls: {e}")))?;
+    Ok(QuicCrypto {
+        base: Arc::new(q),
+        ech: client.ech.map(|client| Arc::new(QuicEch { client, alpn, sni, cache: Default::default() })),
+    })
+}
+
+fn adjust(cfg: &mut rustls::ClientConfig, alpn: &[Vec<u8>], sni: bool) {
+    cfg.alpn_protocols = alpn.to_vec();
     cfg.resumption = rustls::client::Resumption::disabled();
     cfg.enable_early_data = false;
     cfg.enable_sni = sni;
-    let q = QuicClientConfig::try_from(Arc::new(cfg)).map_err(|e| OptError(format!("quic tls: {e}")))?;
-    Ok(Arc::new(q))
+}
+
+/// The QUIC TLS config of an outbound; with `ech-opts`, the ECHConfigList is
+/// fetched for every connection (mihomo `ech.Config.ClientHandle`).
+#[derive(Clone)]
+pub struct QuicCrypto {
+    base: Arc<QuicClientConfig>,
+    ech: Option<Arc<QuicEch>>,
+}
+
+struct QuicEch {
+    client: Arc<proxy_core::tls::EchClient>,
+    alpn: Vec<Vec<u8>>,
+    sni: bool,
+    cache: proxy_core::ech::EchCache<QuicClientConfig>,
+}
+
+impl QuicCrypto {
+    pub fn from_config(base: Arc<QuicClientConfig>) -> QuicCrypto {
+        QuicCrypto { base, ech: None }
+    }
+
+    /// The config for a handshake with SNI `name`.
+    pub async fn get(&self, name: &str) -> io::Result<Arc<QuicClientConfig>> {
+        let Some(e) = &self.ech else { return Ok(self.base.clone()) };
+        let list = e.client.ech.config_list_for_dial(name).await?;
+        e.cache.get_or_build(&list, |l| {
+            let mut cfg = e.client.build(l)?;
+            adjust(&mut cfg, &e.alpn, e.sni);
+            QuicClientConfig::try_from(Arc::new(cfg)).map_err(|err| io::Error::other(format!("quic tls: {err}")))
+        })
+    }
 }
 
 /// How to build the UDP socket under the QUIC endpoint.
@@ -126,7 +161,7 @@ pub async fn dial(
     port: u16,
     dial: &DialOpts,
     kind: SocketKind,
-    crypto: Arc<QuicClientConfig>,
+    crypto: QuicCrypto,
     transport: TransportConfig,
     server_name: &str,
     early: bool,
@@ -142,11 +177,14 @@ pub async fn dial_socket(
     server: SocketAddr,
     host: &str,
     kind: SocketKind,
-    crypto: Arc<QuicClientConfig>,
+    crypto: QuicCrypto,
     transport: TransportConfig,
     server_name: &str,
     early: bool,
 ) -> io::Result<Dialed> {
+    let name = server_name.trim_start_matches('[').trim_end_matches(']');
+    let name = if name.is_empty() { host } else { name };
+    let crypto = crypto.get(name).await?;
     let ep_cfg = EndpointConfig::default();
     let (endpoint, socket) = match kind {
         SocketKind::Plain => {
@@ -161,8 +199,6 @@ pub async fn dial_socket(
     };
     let mut cc = quinn::ClientConfig::new(crypto);
     cc.transport_config(Arc::new(transport));
-    let name = server_name.trim_start_matches('[').trim_end_matches(']');
-    let name = if name.is_empty() { host } else { name };
     let connecting = endpoint
         .connect_with(cc, server, name)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
@@ -188,7 +224,8 @@ pub fn conn_err(e: quinn::ConnectionError) -> io::Error {
         Reset | ConnectionClosed(_) | ApplicationClosed(_) | LocallyClosed => io::ErrorKind::ConnectionAborted,
         _ => io::ErrorKind::Other,
     };
-    io::Error::new(kind, e.to_string())
+    let msg = e.to_string();
+    io::Error::new(kind, proxy_core::ech::go_error_text(&msg).unwrap_or(msg))
 }
 
 pub fn write_err(e: quinn::WriteError) -> io::Error {

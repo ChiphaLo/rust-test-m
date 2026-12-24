@@ -228,6 +228,8 @@ pub struct TlsOptions {
     pub certificate: String,
     pub private_key: String,
     pub client_fingerprint: String,
+    /// `ech-opts` (read by the protocols that support it, not by `from_opts`).
+    pub ech: Option<crate::ech::Ech>,
 }
 
 impl TlsOptions {
@@ -243,7 +245,14 @@ impl TlsOptions {
             certificate: o.string("certificate")?,
             private_key: o.string("private-key")?,
             client_fingerprint: o.string("client-fingerprint")?,
+            ech: None,
         })
+    }
+
+    /// Also read `ech-opts` from `o`.
+    pub fn with_ech_opts(mut self, o: &Opts<'_>) -> OptResult<TlsOptions> {
+        self.ech = crate::ech::parse(o)?;
+        Ok(self)
     }
 
     pub fn build(&self) -> OptResult<TlsClient> {
@@ -251,9 +260,28 @@ impl TlsOptions {
     }
 
     pub fn build_with_roots(&self, roots: Arc<RootCertStore>) -> OptResult<TlsClient> {
-        let builder = ClientConfig::builder_with_provider(provider())
-            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
-            .map_err(|e| OptError(e.to_string()))?;
+        let cfg = self.client_config(&roots, None)?;
+        let ech = match &self.ech {
+            None => None,
+            Some(e) => {
+                // Validate everything else now; the ECH config list itself is
+                // fetched at dial time (mihomo `ClientHandle`).
+                Some(Arc::new(EchClient { ech: e.clone(), opts: self.clone(), roots, cache: Default::default() }))
+            }
+        };
+        Ok(TlsClient { config: Arc::new(cfg), server_name: self.server_name.clone(), ech })
+    }
+
+    /// The rustls config, with ECH in `ech` mode when given (ECH implies
+    /// TLS 1.3 only, as mihomo raises MinVersion/MaxVersion).
+    pub fn client_config(&self, roots: &Arc<RootCertStore>, ech: Option<rustls::client::EchMode>) -> OptResult<ClientConfig> {
+        let base = ClientConfig::builder_with_provider(provider());
+        let builder = match ech {
+            Some(mode) => base.with_ech(mode).map_err(|e| OptError(e.to_string()))?,
+            None => base
+                .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+                .map_err(|e| OptError(e.to_string()))?,
+        };
         let verifier: Arc<dyn ServerCertVerifier> = if !self.fingerprint.is_empty() {
             let fp = parse_fingerprint(&self.fingerprint)?;
             Arc::new(PinVerify {
@@ -284,10 +312,46 @@ impl TlsOptions {
         };
         cfg.alpn_protocols = self.alpn.iter().map(|a| a.as_bytes().to_vec()).collect();
         cfg.enable_sni = true;
-        Ok(TlsClient {
-            config: Arc::new(cfg),
-            server_name: self.server_name.clone(),
+        Ok(cfg)
+    }
+}
+
+/// ECH state of a `TlsClient`: rebuilds the config for each ECHConfigList.
+pub struct EchClient {
+    pub ech: crate::ech::Ech,
+    opts: TlsOptions,
+    roots: Arc<RootCertStore>,
+    cache: crate::ech::EchCache<ClientConfig>,
+}
+
+impl std::fmt::Debug for EchClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EchClient").field("ech", &self.ech).finish()
+    }
+}
+
+impl EchClient {
+    /// The config for a handshake with SNI `name`, `adjust` applied once per
+    /// distinct ECHConfigList (callers pass the same adjustment each time).
+    pub async fn config_for(&self, name: &str, adjust: impl FnOnce(&mut ClientConfig)) -> io::Result<Arc<ClientConfig>> {
+        let list = self.ech.config_list_for_dial(name).await?;
+        self.cache.get_or_build(&list, |l| {
+            let mode = crate::ech::ech_mode(l)?;
+            let mut cfg = self.opts.client_config(&self.roots, Some(mode)).map_err(io::Error::from)?;
+            adjust(&mut cfg);
+            Ok(cfg)
         })
+    }
+
+    /// The same, for configs that are adjusted after the cache.
+    pub async fn base_config_for(&self, name: &str) -> io::Result<Arc<ClientConfig>> {
+        self.config_for(name, |_| {}).await
+    }
+
+    /// A fresh config with ECH for `list` (no caching).
+    pub fn build(&self, list: &[u8]) -> io::Result<ClientConfig> {
+        let mode = crate::ech::ech_mode(list)?;
+        self.opts.client_config(&self.roots, Some(mode)).map_err(io::Error::from)
     }
 }
 
@@ -335,6 +399,9 @@ pub fn load_key_pair(cert: &str, key: &str) -> OptResult<(Vec<CertificateDer<'st
 pub struct TlsClient {
     pub config: Arc<ClientConfig>,
     pub server_name: String,
+    /// Set when `ech-opts` is enabled: `config` is then only the template
+    /// without ECH, and every handshake goes through `EchClient`.
+    pub ech: Option<Arc<EchClient>>,
 }
 
 impl TlsClient {
@@ -344,6 +411,14 @@ impl TlsClient {
             host
         } else {
             &self.server_name
+        }
+    }
+
+    /// The config for one handshake with SNI `name` (with ECH when enabled).
+    pub async fn config_for(&self, name: &str) -> io::Result<Arc<ClientConfig>> {
+        match &self.ech {
+            None => Ok(self.config.clone()),
+            Some(e) => e.base_config_for(name).await,
         }
     }
 
@@ -359,15 +434,20 @@ impl TlsClient {
     ) -> io::Result<TlsStream<S>> {
         let name = self.name_for(host);
         let sn = server_name(name)?;
+        let base = self.config_for(name).await?;
         let connector = match alpn {
             Some(list) => {
-                let mut cfg = (*self.config).clone();
+                let mut cfg = (*base).clone();
                 cfg.alpn_protocols = list.iter().map(|a| a.as_bytes().to_vec()).collect();
                 TlsConnector::from(Arc::new(cfg))
             }
-            None => TlsConnector::from(self.config.clone()),
+            None => TlsConnector::from(base),
         };
-        connector.connect(sn, io).await
+        let r = connector.connect(sn, io).await;
+        if self.ech.is_some() {
+            return r.map_err(crate::ech::map_io_error);
+        }
+        r
     }
 }
 

@@ -310,21 +310,7 @@ mod tests {
     }
 }
 
-/// mihomo `ECHOptions.Parse` validation (`ech-opts`). ECH itself is not
-/// available with the ring-based rustls build, so the handshake goes without
-/// it (logged once per outbound).
-pub fn check_ech(o: &proxy_core::Opts<'_>, name: &str) -> OptResult<()> {
-    use base64::Engine;
-    let e = o.map_or_empty("ech-opts")?;
-    if !e.flag("enable")? {
-        return Ok(());
-    }
-    let c = e.string("config")?;
-    if !c.is_empty() {
-        base64::engine::general_purpose::STANDARD
-            .decode(c.as_bytes())
-            .map_err(|err| OptError(format!("base64 decode ech config string failed: {err}")))?;
-    }
-    log::warn!("[{name}] ech-opts is not supported natively; connecting without ECH");
-    Ok(())
+/// mihomo `ECHOptions.Parse` (`ech-opts`).
+pub fn check_ech(o: &proxy_core::Opts<'_>, _name: &str) -> OptResult<Option<proxy_core::ech::Ech>> {
+    proxy_core::ech::parse(o)
 }

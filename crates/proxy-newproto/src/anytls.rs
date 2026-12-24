@@ -789,23 +789,10 @@ impl Outbound for AnyTls {
 /// The TLS security modes of AnyTLS (`NewAnyTLS`): `ech-opts`, then
 /// `shadow-tls-opts`, `restls-opts` (SNI = `sni`) and `jls-opts`, parsed in
 /// mihomo's order with its errors, then the exclusivity check. AnyTLS has no
-/// `reality-opts`. ECH is validated but not offered (rustls/ring has no HPKE),
-/// as in the other crates of this workspace.
+/// `reality-opts`. ECH applies to the plain TLS mode only, as in
+/// `vmess.StreamTLSConn`.
 pub fn security_modes(o: &Opts<'_>) -> OptResult<proxy_xtls::Security> {
-    if let Some(ech) = o.map("ech-opts")? {
-        let enable = ech.flag("enable")?;
-        let config = ech.string("config")?;
-        ech.string("query-server-name")?;
-        if enable {
-            if !config.is_empty() {
-                use base64::Engine;
-                base64::engine::general_purpose::STANDARD
-                    .decode(config.as_bytes())
-                    .map_err(|e| opt_err(format!("base64 decode ech config string failed: {e}")))?;
-            }
-            log::warn!("[AnyTLS] ech-opts.enable is not supported natively; connecting without ECH");
-        }
-    }
+    proxy_core::ech::parse(o)?;
     let st = match o.map("shadow-tls-opts")? {
         Some(m) => proxy_xtls::shadowtls::ShadowTlsConfig::from_opts(&m)?,
         None => None,
@@ -850,7 +837,7 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     let password = o.req_str("password")?;
     o.req_str("name")?;
     let security = security_modes(o)?;
-    let mut tlso = TlsOptions::from_opts(o, "sni")?;
+    let mut tlso = TlsOptions::from_opts(o, "sni")?.with_ech_opts(o)?;
     if tlso.server_name.is_empty() {
         tlso.server_name = server.clone();
     }

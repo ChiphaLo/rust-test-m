@@ -600,7 +600,18 @@ pub async fn outer_tls(
             let client_cert = ClientCert::from_tls_options(tls).map_err(io::Error::from)?.map(Arc::new);
             let mut hello = HelloOptions::new(fp.unwrap_or(Fingerprint::Go), server_name);
             hello.alpn = alpn.iter().map(|s| s.to_string()).collect();
-            let opts = ClientOptions { hello, policy, verify_name: server_name.to_string(), client_cert, allow_tls12: true };
+            // `ech-opts` (ech.Config.ClientHandle/ClientHandleUTLS): the list
+            // for this server name, TLS 1.3 only.
+            let ech = match &tls.ech {
+                Some(e) => {
+                    let list = e.config_list_for_dial(server_name).await?;
+                    hello.tls13_only = true;
+                    Some(crate::tls::ech::pick(&list)?)
+                }
+                None => None,
+            };
+            let allow_tls12 = ech.is_none();
+            let opts = ClientOptions { hello, policy, verify_name: server_name.to_string(), client_cert, allow_tls12, ech };
             let t = handshake(io, &opts, &mut NoHooks).await?;
             if t.version() != 0x0304 {
                 return Err(tls_err("XTLS Vision based on TLS 1.3 outer connection"));

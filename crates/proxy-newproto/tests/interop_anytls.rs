@@ -192,3 +192,84 @@ async fn anytls_dropped_node_releases_sessions() {
     assert!(after <= before + 5, "fds before {before}, after 30 dropped nodes {after}");
     drop(srv);
 }
+
+/// `mihomo generate ech-keypair <public>`: (config base64, key file).
+fn ech_keypair(public: &str) -> (String, String) {
+    let out = std::process::Command::new(mihomo()).args(["generate", "ech-keypair", public]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let config = text.lines().find_map(|l| l.strip_prefix("Config: ")).unwrap().trim().to_string();
+    let a = text.find("-----BEGIN ECH KEYS-----").unwrap();
+    let b = text.find("-----END ECH KEYS-----").unwrap() + "-----END ECH KEYS-----".len();
+    let path = format!("/tmp/ech-key-{}-{}.pem", std::process::id(), free_port());
+    std::fs::write(&path, format!("{}\n", &text[a..b])).unwrap();
+    (config, path)
+}
+
+/// A relay to `port` keeping the first client bytes of every connection.
+async fn sniff(port: u16) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<u8>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p = l.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let s2 = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((c, _)) = l.accept().await {
+            let seen = s2.clone();
+            tokio::spawn(async move {
+                let s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let (mut cr, mut cw) = c.into_split();
+                let (mut sr, mut sw) = s.into_split();
+                let up = async move {
+                    let mut buf = vec![0u8; 16384];
+                    while let Ok(n @ 1..) = cr.read(&mut buf).await {
+                        {
+                            let mut v = seen.lock().unwrap();
+                            if v.len() < 1 << 16 {
+                                v.extend_from_slice(&buf[..n]);
+                            }
+                        }
+                        if sw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                    let _ = sw.shutdown().await;
+                };
+                let down = async move {
+                    let _ = tokio::io::copy(&mut sr, &mut cw).await;
+                };
+                tokio::join!(up, down);
+            });
+        }
+    });
+    (p, seen)
+}
+
+fn has(hay: &[u8], n: &str) -> bool {
+    hay.windows(n.len()).any(|w| w == n.as_bytes())
+}
+
+/// `ech-opts` against the AnyTLS listener's `ech-key`: the SNI
+/// `example.com` stays inside the encrypted ClientHello.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn anytls_ech() {
+    let (cfg, key) = ech_keypair("ech-public.test");
+    let (srv, port) = server(&format!(", ech-key: {key}"));
+    let echo = tcp_echo().await;
+    for ech in [false, true] {
+        let (relay, seen) = sniff(port).await;
+        let e = if ech { format!(", ech-opts: {{enable: true, config: {cfg}}}") } else { String::new() };
+        let ob = outbound(&client(relay, &e));
+        check_tcp(&ob, echo, 1 << 20).await;
+        let v = seen.lock().unwrap().clone();
+        assert_eq!(has(&v, "example.com"), !ech, "ech={ech}");
+        assert_eq!(has(&v, "ech-public.test"), ech, "ech={ech}");
+    }
+    let (other, k2) = ech_keypair("ech-public.test");
+    let _ = std::fs::remove_file(&k2);
+    let ob = outbound(&client(port, &format!(", ech-opts: {{enable: true, config: {other}}}")));
+    let e = ob.dial_tcp(&proxy_core::Address::parse(&format!("127.0.0.1:{echo}")).unwrap()).await.err().expect("rejected");
+    assert!(e.to_string().contains("tls: server rejected ECH"), "{e}");
+    drop(srv);
+    let _ = std::fs::remove_file(&key);
+}

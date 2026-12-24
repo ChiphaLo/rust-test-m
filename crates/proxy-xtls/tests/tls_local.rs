@@ -62,7 +62,7 @@ async fn roundtrip(port: u16, fp: Fingerprint, policy: CertPolicy) -> std::io::R
     let io = TcpStream::connect(("127.0.0.1", port)).await?;
     let mut hello = HelloOptions::new(fp, "example.com");
     hello.alpn = vec!["http/1.1".into()];
-    let opts = ClientOptions { hello, policy, verify_name: "example.com".into(), client_cert: None, allow_tls12: true };
+    let opts = ClientOptions { hello, policy, verify_name: "example.com".into(), client_cert: None, allow_tls12: true, ech: None };
     let mut t = tls::handshake(io, &opts, &mut NoHooks).await?;
     let data: Vec<u8> = (0..300_000u32).map(|i| (i * 7) as u8).collect();
     let (mut r, mut w) = tokio::io::split(&mut t);

@@ -12,7 +12,6 @@ use async_trait::async_trait;
 use base64::Engine;
 use bytes::Bytes;
 use parking_lot::Mutex;
-use quinn::crypto::rustls::QuicClientConfig;
 use quinn::{Connection, Endpoint, RecvStream, SendDatagramError, SendStream};
 use tokio::sync::mpsc;
 
@@ -41,7 +40,7 @@ struct Cfg {
     ports: String,
     protocol: String,
     dial: DialOpts,
-    crypto: Arc<QuicClientConfig>,
+    crypto: quic::QuicCrypto,
     params: QuicParams,
     server_name: String,
     auth: Vec<u8>,
@@ -68,9 +67,10 @@ pub fn parse(o: &Opts<'_>) -> OptResult<ArcOutbound> {
     let down_s = o.req_str("down")?;
     let dial = DialOpts::from_opts(o)?;
 
-    util::check_ech(o, &name)?;
+    let ech = util::check_ech(o, &name)?;
     let sni = o.string("sni")?;
     let mut tls = TlsOptions::from_opts(o, "sni")?;
+    tls.ech = ech;
     tls.server_name = if sni.is_empty() { server.clone() } else { sni };
     let alpn = if o.get("alpn").is_some() { tls.alpn.clone() } else { vec!["hysteria".to_string()] };
     let crypto = quic::tls_config(&tls, &alpn, false, true)?;

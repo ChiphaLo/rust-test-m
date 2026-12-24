@@ -266,7 +266,7 @@ pub async fn connect(
     let spec = client_spec(&tls.client_fingerprint);
     let hello_opts = HelloOptions::new(Fingerprint::Utls(spec), &name);
     if !cfg.tls12 && !cfg.force_tls12 {
-        let opts = ClientOptions { hello: hello_opts, policy, verify_name: name.clone(), client_cert: None, allow_tls12: false };
+        let opts = ClientOptions { hello: hello_opts, policy, verify_name: name.clone(), client_cert: None, allow_tls12: false, ech: None };
         let mut hooks = Tls13Hooks { secret: cfg.secret };
         let t = match handshake(io, &opts, &mut hooks).await {
             Ok(t) => t,

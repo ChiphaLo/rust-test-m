@@ -2,16 +2,18 @@
 // transports (gorilla/websocket binary messages, xtaci/smux on top when
 // -mux), forwarding every stream to -forward.
 //
-//	gostwsserver -listen 127.0.0.1:PORT -forward 127.0.0.1:SS [-mux] [-tls cert,key] [-path /ws]
+//	gostwsserver -listen 127.0.0.1:PORT -forward 127.0.0.1:SS [-mux] [-tls cert,key [-ech keys.pem]] [-path /ws]
 package main
 
 import (
 	"crypto/tls"
+	"encoding/pem"
 	"flag"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -25,6 +27,7 @@ var (
 	useMux  = flag.Bool("mux", false, "")
 	tlsKP   = flag.String("tls", "", "cert,key")
 	path    = flag.String("path", "/", "")
+	echKey  = flag.String("ech", "", "mihomo `generate ech-keypair` PEM file")
 )
 
 // wsConn adapts a websocket to net.Conn (gost ws transport).
@@ -119,7 +122,44 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		l = tls.NewListener(l, &tls.Config{Certificates: []tls.Certificate{cert}})
+		cfg := &tls.Config{Certificates: []tls.Certificate{cert}}
+		if *echKey != "" {
+			cfg.EncryptedClientHelloKeys = loadECHKeys(*echKey)
+		}
+		l = tls.NewListener(l, cfg)
 	}
 	log.Fatal(http.Serve(l, mux))
+}
+
+// loadECHKeys reads the "ECH KEYS" PEM of mihomo's component/ech: a list of
+// (u16-prefixed private key, u16-prefixed ECHConfig).
+func loadECHKeys(path string) []tls.EncryptedClientHelloKey {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		log.Fatal(err)
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil || block.Type != "ECH KEYS" {
+		log.Fatal("bad ECH KEYS pem")
+	}
+	b := block.Bytes
+	next := func() []byte {
+		if len(b) < 2 {
+			log.Fatal("bad ECH keys")
+		}
+		n := int(b[0])<<8 | int(b[1])
+		if len(b) < 2+n {
+			log.Fatal("bad ECH keys")
+		}
+		v := b[2 : 2+n]
+		b = b[2+n:]
+		return v
+	}
+	var keys []tls.EncryptedClientHelloKey
+	for len(b) > 0 {
+		k := tls.EncryptedClientHelloKey{PrivateKey: next()}
+		k.Config = next()
+		keys = append(keys, k)
+	}
+	return keys
 }

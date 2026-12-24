@@ -121,17 +121,18 @@ fn check_required(o: &Opts<'_>, present: bool, keys: &[&str]) -> OptResult<()> {
     }
 }
 
-fn ws_tls(o: &Opts<'_>, host: &str, headers: &[(String, String)]) -> OptResult<Option<Result<TlsClient, String>>> {
+fn ws_tls(
+    o: &Opts<'_>,
+    host: &str,
+    headers: &[(String, String)],
+    ech: Option<proxy_core::ech::Ech>,
+) -> OptResult<Option<Result<TlsClient, String>>> {
     if !o.flag("tls")? {
         return Ok(None);
     }
-    // ech-opts: ECH is not available in the rustls build used here; mihomo
-    // only acts on it when `enable: true`.
-    if let Some(ech) = o.map("ech-opts")? {
-        if ech.flag("enable")? {
-            log::warn!("ech-opts.enable is not supported natively; connecting without ECH");
-        }
-    }
+    // `ech-opts` is decoded with the other options (type errors) but parsed
+    // (base64) only after the mode check, as NewShadowSocks does.
+    o.map_or_empty("ech-opts")?;
     let mut sni = host.to_string();
     if let Some((_, h)) = headers.iter().rev().find(|(k, _)| k.eq_ignore_ascii_case("host")) {
         if !h.is_empty() {
@@ -147,6 +148,7 @@ fn ws_tls(o: &Opts<'_>, host: &str, headers: &[(String, String)]) -> OptResult<O
         certificate: o.string("certificate")?,
         private_key: o.string("private-key")?,
         client_fingerprint: String::new(),
+        ech,
     };
     Ok(Some(t.build().map_err(|e| e.0)))
 }
@@ -155,7 +157,7 @@ fn parse_ws_plugin(o: Opts<'_>, present: bool, v2ray: bool) -> OptResult<WsPlugi
     check_required(&o, present, &["mode"])?;
     let host = o.str_or("host", "bing.com")?;
     let headers = o.string_map("headers")?;
-    let tls = ws_tls(&o, &host, &headers)?;
+    let tls = ws_tls(&o, &host, &headers, None)?;
     Ok(WsPlugin {
         path: o.string("path")?,
         mux: o.bool_or("mux", true)?,
@@ -181,18 +183,30 @@ pub fn parse_ss_plugin(name: &str, o: Opts<'_>, present: bool, addr: &str, clien
             }
         }
         "v2ray-plugin" => {
-            let p = parse_ws_plugin(o, present, true).map_err(|e| OptError(format!("ss {addr} initialize v2ray-plugin error: {e}")))?;
+            let mut p = parse_ws_plugin(o, present, true).map_err(|e| OptError(format!("ss {addr} initialize v2ray-plugin error: {e}")))?;
             let mode = o.string("mode")?;
             if mode != "websocket" {
                 return Err(OptError(format!("ss {addr} obfs mode error: {mode}")));
             }
+            if p.tls.is_some() {
+                let ech = proxy_core::ech::parse(&o).map_err(|e| OptError(format!("ss {addr} initialize v2ray-plugin error: {e}")))?;
+                if ech.is_some() {
+                    p.tls = ws_tls(&o, &p.host, &p.headers, ech)?;
+                }
+            }
             Ok(Plugin::V2ray(p))
         }
         "gost-plugin" => {
-            let p = parse_ws_plugin(o, present, false).map_err(|e| OptError(format!("ss {addr} initialize gost-plugin error: {e}")))?;
+            let mut p = parse_ws_plugin(o, present, false).map_err(|e| OptError(format!("ss {addr} initialize gost-plugin error: {e}")))?;
             let mode = o.string("mode")?;
             if mode != "websocket" {
                 return Err(OptError(format!("ss {addr} obfs mode error: {mode}")));
+            }
+            if p.tls.is_some() {
+                let ech = proxy_core::ech::parse(&o).map_err(|e| OptError(format!("ss {addr} initialize gost-plugin error: {e}")))?;
+                if ech.is_some() {
+                    p.tls = ws_tls(&o, &p.host, &p.headers, ech)?;
+                }
             }
             Ok(Plugin::Gost(p))
         }
