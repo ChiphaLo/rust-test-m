@@ -152,7 +152,27 @@ def nodes():
         ("tuic-v5", f"name: tuic-v5\ntype: tuic\n{s}port: {P['tuic']}\nuuid: {UUID}\npassword: {PW}\n{sk}sni: example.com\nalpn: [h3]\nudp-relay-mode: native\n"),
         ("anytls", f"name: anytls\ntype: anytls\n{s}port: {P['anytls']}\npassword: {PW}\nudp: true\n{sk}sni: example.com\n"),
         ("snell-v3", f"name: snell-v3\ntype: snell\n{s}port: {P['snell']}\npsk: {PW}\nversion: 3\nudp: true\n"),
+    ] + mux_nodes()
+
+
+def mux_nodes():
+    """Nodes with `smux:`. mihomo applies it only when
+    `mapping["smux"].(map[string]any)` holds, but miaospeed decodes the node
+    with gopkg.in/yaml.v2, whose nested maps are map[interface{}]interface{},
+    so the original never multiplexes and even accepts an unknown protocol.
+    These nodes check that the Rust port matches that."""
+    base = f"type: ss\nserver: 127.0.0.1\nport: {P['ss']}\ncipher: aes-128-gcm\npassword: {PW}\nudp: true\n"
+    v = [
+        ("mux-h2mux", "smux:\n  enabled: true\n"),
+        ("mux-smux", "smux:\n  enabled: true\n  protocol: smux\n"),
+        ("mux-yamux", "smux:\n  enabled: true\n  protocol: yamux\n"),
+        ("mux-padding", "smux:\n  enabled: true\n  protocol: smux\n  padding: true\n"),
+        ("mux-streams", "smux:\n  enabled: true\n  protocol: yamux\n  max-streams: 4\n"),
+        ("mux-onlytcp", "smux:\n  enabled: true\n  only-tcp: true\n"),
+        ("mux-brutal", "smux:\n  enabled: true\n  brutal-opts:\n    enabled: true\n    up: 50 Mbps\n    down: 100 Mbps\n"),
+        ("mux-bad", "smux:\n  enabled: true\n  protocol: nope\n"),
     ]
+    return [(n, f"name: {n}\n{base}{x}") for n, x in v]
 
 
 def start_mihomo():
