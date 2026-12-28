@@ -299,15 +299,31 @@ async fn shadowtls_v3_tls12_handshake_server() {
     }
 }
 
+/// The Go leg is the reference measurement: both ends are mihomo, no Rust
+/// protocol code is in the path. mihomo's own restls client and server drop a
+/// small share of connections before the first byte (restls_stress_go_client
+/// shows it locally, about 1 to 5 in 100, while the Rust client gets 0/40), so
+/// a connection that closes before any data is opened again, at most twice,
+/// and said so. A close after data has arrived still fails the test.
 async fn go_download(socks: u16, client_pid: u32, label: &str) {
     let port = bulk_server().await;
     const N: u64 = 256 * 1024 * 1024;
-    let mut s = socks_connect(socks, port).await.unwrap();
-    s.write_all(&N.to_be_bytes()).await.unwrap();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut attempt = 0;
+    let (mut s, first) = loop {
+        attempt += 1;
+        let mut s = socks_connect(socks, port).await.unwrap();
+        s.write_all(&N.to_be_bytes()).await.unwrap();
+        let n = s.read(&mut buf).await.unwrap();
+        if n > 0 {
+            break (s, n as u64);
+        }
+        assert!(attempt < 3, "go: early EOF at 0 on {attempt} connections in a row");
+        println!("go {label}: mihomo's client closed connection {attempt} before the first byte, opening another");
+    };
     let t0 = Instant::now();
     let (c0, g0) = (cpu_self(), proc_cpu(client_pid));
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut got = 0u64;
+    let mut got = first;
     while got < N {
         let n = s.read(&mut buf).await.unwrap();
         assert!(n > 0, "go: early EOF at {got}");
