@@ -300,11 +300,18 @@ async fn shadowtls_v3_tls12_handshake_server() {
 }
 
 /// The Go leg is the reference measurement: both ends are mihomo, no Rust
-/// protocol code is in the path. mihomo's own restls client and server drop a
-/// small share of connections before the first byte (restls_stress_go_client
-/// shows it locally, about 1 to 5 in 100, while the Rust client gets 0/40), so
-/// a connection that closes before any data is opened again, at most twice,
-/// and said so. A close after data has arrived still fails the test.
+/// protocol code is in the path. mihomo's Restls server (restls-client-go
+/// v0.1.9) loses a client record when a read deadline lands between the
+/// record's header and its payload: readTLSRecord drops the bytes it already
+/// read, and the next read starts in the middle of the payload ("restls:
+/// invalid TLS record header"), so the server closes before sending anything.
+/// mihomo's tunnel sets exactly such a deadline right after dialing (it stops
+/// its 200 ms Peek with SetReadDeadline(now)), and the Go client's second
+/// record usually arrives at that moment. Locally that is 14 of 1000 Go
+/// connections, 0 of 1000 with the server keeping the partial record, and 0
+/// of 1000 for the Rust client either way. So a connection that closes before
+/// any data is opened again, at most twice, and said so. A close after data
+/// has arrived still fails the test.
 async fn go_download(socks: u16, client_pid: u32, label: &str) {
     let port = bulk_server().await;
     const N: u64 = 256 * 1024 * 1024;
