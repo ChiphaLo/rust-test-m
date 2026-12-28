@@ -104,7 +104,8 @@ jobs:
         run: |
           # the warnings and errors of every kept mihomo run, newest last
           for d in $(ls -dtr /tmp/proxy-*mihomo* 2>/dev/null); do
-            l="$d/log.txt"
+            # proxy-v2ray and proxy-quic write log.txt, proxy-xtls mihomo.log
+            l="$d/log.txt"; [ -s "$l" ] || l="$d/mihomo.log"
             [ -s "$l" ] || continue
             m=$(grep -aiE "level=(warn|error)|error|refused|timeout|fail" "$l" | tail -n 25)
             [ -n "$m" ] || continue

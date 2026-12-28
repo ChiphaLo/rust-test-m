@@ -299,15 +299,38 @@ async fn shadowtls_v3_tls12_handshake_server() {
     }
 }
 
+/// The Go leg is the reference measurement: both ends are mihomo, no Rust
+/// protocol code is in the path. mihomo's Restls server (restls-client-go
+/// v0.1.9) loses a client record when a read deadline lands between the
+/// record's header and its payload: readTLSRecord drops the bytes it already
+/// read, and the next read starts in the middle of the payload ("restls:
+/// invalid TLS record header"), so the server closes before sending anything.
+/// mihomo's tunnel sets exactly such a deadline right after dialing (it stops
+/// its 200 ms Peek with SetReadDeadline(now)), and the Go client's second
+/// record usually arrives at that moment. Locally that is 14 of 1000 Go
+/// connections, 0 of 1000 with the server keeping the partial record, and 0
+/// of 1000 for the Rust client either way. So a connection that closes before
+/// any data is opened again, at most twice, and said so. A close after data
+/// has arrived still fails the test.
 async fn go_download(socks: u16, client_pid: u32, label: &str) {
     let port = bulk_server().await;
     const N: u64 = 256 * 1024 * 1024;
-    let mut s = socks_connect(socks, port).await.unwrap();
-    s.write_all(&N.to_be_bytes()).await.unwrap();
+    let mut buf = vec![0u8; 256 * 1024];
+    let mut attempt = 0;
+    let (mut s, first) = loop {
+        attempt += 1;
+        let mut s = socks_connect(socks, port).await.unwrap();
+        s.write_all(&N.to_be_bytes()).await.unwrap();
+        let n = s.read(&mut buf).await.unwrap();
+        if n > 0 {
+            break (s, n as u64);
+        }
+        assert!(attempt < 3, "go: early EOF at 0 on {attempt} connections in a row");
+        println!("go {label}: mihomo's client closed connection {attempt} before the first byte, opening another");
+    };
     let t0 = Instant::now();
     let (c0, g0) = (cpu_self(), proc_cpu(client_pid));
-    let mut buf = vec![0u8; 256 * 1024];
-    let mut got = 0u64;
+    let mut got = first;
     while got < N {
         let n = s.read(&mut buf).await.unwrap();
         assert!(n > 0, "go: early EOF at {got}");
